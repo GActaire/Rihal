@@ -3,8 +3,8 @@
 // (studio, téléphone, débutants) — licence NPL-1.2, voir models/NOTICE.txt.
 // Moteur de recherche et de suivi mot à mot : @tilawa/core (licence MIT), compilé dans tilawa/.
 import { createZipformerSession } from "./tilawa/recitation/session.js";
-import * as VX from "./voix.js?v=16";
-import * as DUR from "./duree.js?v=16";
+import * as VX from "./voix.js?v=17";
+import * as DUR from "./duree.js?v=17";
 
 const ORT_CDN = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.24.2/dist/";
 const MODEL = "models/zipformer_a0w_ep1_a05.int8.onnx", CORPUS = "models/zipformer_quran.json";
@@ -372,6 +372,30 @@ function zip(files) { // archive .zip sans compression
 }
 
 /* ---------- diagnostic en direct : à la fin de chaque verset, quelle voyelle / quelle lettre / quel mot ---------- */
+// écriture phonétique du modèle -> texte lisible (lettres doublées = chadda, voyelles longues simplifiées)
+function phonText(ph) {
+  return (ph || "").replace(/ۦ+/g, "ي").replace(/ۥ+/g, "و").replace(/ا{2,}/g, "ا").replace(/ں+/g, "ن").replace(/۾+/g, "م").replace(/[ڇؙۜ]/g, "")
+    .replace(/([بتثجحخدذرزسشصضطظعغفقكلمنهوي])\1+/g, "$1ّ");
+}
+const collapse = ph => (ph || "").replace(/[ڇؙۜ]/g, "").replace(/(.)\1+/g, "$1");
+let LEXC = null;
+function lexNear(ph, exact) { // mot du Coran le plus proche de ce qui a été entendu (durées ignorées)
+  if (!ph) return null;
+  if (!LEXC) { LEXC = new Map(); for (const [k, v] of lexicon()) { const c = collapse(k); if (!LEXC.has(c)) LEXC.set(c, v); } }
+  const c = collapse(ph); let hit = LEXC.get(c);
+  if (!hit && !exact && c.length >= 4) { let bd = 2; for (const [k, v] of LEXC) { if (Math.abs(k.length - c.length) > 1) continue; const e = VX.editDistance(k, c); if (e < bd) { bd = e; hit = v; } } }
+  return hit ? verseWords(hit[0], hit[1])[hit[2]][2] : null;
+}
+// mot changé : ce qu'il a dit (en clair si c'est un mot du Coran), et le mot entier qu'il a dit à la place si on le retrouve
+function changeItem(x, W) {
+  const w = W[x.w], ph = w ? w[1] : "", pairs = x.pairs || [[x.heard, x.expected]];
+  let word = null, alt = ph, at = 0, ok = !!ph;
+  for (const [h, e] of pairs) { const i = alt.indexOf(e, at); if (i < 0) { ok = false; break; } alt = alt.slice(0, i) + h + alt.slice(i + e.length); at = i + h.length; }
+  if (ok) { const t = lexNear(alt); if (t && collapse(alt) !== collapse(ph) && t !== w[2]) word = t; }
+  const start = x.w === 0 && ph.startsWith(pairs[0][1]);
+  const heard = pairs.map(([h]) => lexNear(h, true) || phonText(h)).join(" … ");
+  return { kind: "change", heard, expected: pairs.map(([, e]) => phonText(e)).join(" … "), word, start };
+}
 let LEX = null, MORPHO = null, morphoP = null;
 function lexicon() { // tous les mots du Coran (forme prononcée) -> première occurrence
   if (LEX) return LEX;
@@ -381,7 +405,7 @@ function lexicon() { // tous les mots du Coran (forme prononcée) -> première o
 }
 async function morpho() {
   if (MORPHO) return MORPHO;
-  if (!morphoP) morphoP = fetch("data/morpho.json?v=16").then(r => r.ok ? r.json() : null).catch(() => null);
+  if (!morphoP) morphoP = fetch("data/morpho.json?v=17").then(r => r.ok ? r.json() : null).catch(() => null);
   MORPHO = await morphoP; return MORPHO;
 }
 const morphOf = (M, s, a, w) => { try { const x = M[s - 1][a - 1]; return x ? x[w] : null; } catch (_) { return null; } };
@@ -413,12 +437,24 @@ async function diagVerse(V, gEnd) {
     for (const w of om) { let a = w, b = w; while (om.has(a - 1)) a--; while (om.has(b + 1)) b++; if (b - a + 1 >= 3) for (let k = a - 1; k <= b + 1; k++) drop.add(k); }
     if (drop.size) for (let i = words.length - 1; i >= 0; i--) if (drop.has(words[i].w)) words.splice(i, 1);
     // écarts vus par l'alignement (sûrs) : ils complètent ou remplacent ceux du décodage
-    const ITEM = { "mot-oublie": x => ({ kind: "oubli", expected: W[x.w] && W[x.w][2] }), "lettre-oubliee": x => ({ kind: "lettre", heard: "", expected: x.expected, missing: true }), hamza: x => ({ kind: "hamza", expected: x.expected }), idgham: x => ({ kind: "idgham", heard: x.heard, expected: x.expected }), ajout: x => ({ kind: "ajout", heard: x.heard }) };
+    const ITEM = { "mot-oublie": x => ({ kind: "oubli", expected: W[x.w] && W[x.w][2] }),
+      change: x => changeItem(x, W), debut: x => changeItem(x, W),
+      chadda: x => ({ kind: "chadda", heard: phonText(x.heard), expected: phonText(x.expected) }),
+      lettre: x => ({ kind: "lettre", heard: phonText(x.heard), expected: phonText(x.expected), twin: true }), "lettre-oubliee": x => ({ kind: "lettre", heard: "", expected: x.expected, missing: true }), hamza: x => ({ kind: "hamza", expected: x.expected }), idgham: x => ({ kind: "idgham", heard: x.heard, expected: x.expected }), ajout: x => ({ kind: "ajout", heard: x.heard }) };
+    // plusieurs morceaux changés dans le même mot : un seul « mot changé », pour retrouver le mot entier qu'il a dit
+    const ch = new Map(); for (const x of gp) if (x.kind === "change" || x.kind === "debut") { if (!ch.has(x.w)) ch.set(x.w, { ...x, pairs: [] }); ch.get(x.w).pairs.push([x.heard, x.expected]); }
+    gp = gp.filter(x => x.kind !== "change" && x.kind !== "debut").concat([...ch.values()]);
     for (const x of gp) {
       const it = ITEM[x.kind] && ITEM[x.kind](x); if (!it) continue;
       let z = words.find(q => q.w === x.w);
       if (!z) { z = { w: x.w, text: W[x.w] && W[x.w][2], changed: x.kind === "mot-oublie", heard: "", items: [] }; words.push(z); }
-      if (x.kind === "mot-oublie") { z.items = [it]; z.changed = true; z.alt = null; }
+      if (x.kind === "mot-oublie" || x.kind === "change" || x.kind === "debut") {
+        if (x.kind === "mot-oublie" || !z.items.some(i => i.kind === "change")) { z.items = z.items.filter(i => ["chadda", "hamza"].includes(i.kind)); z.alt = null; }
+        const prev = z.items.find(i => i.kind === "change");
+        if (prev && it.kind === "change") { prev.heard += " " + it.heard; prev.expected += " " + it.expected; if (it.word) prev.word = it.word; }
+        else z.items.unshift(it);
+        z.changed = true;
+      }
       else if (!z.items.some(i => i.kind === it.kind && i.expected === it.expected && i.heard === it.heard)) z.items.push(it);
     }
     words.sort((a, b) => a.w - b.w);

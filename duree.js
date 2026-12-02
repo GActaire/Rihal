@@ -6,7 +6,7 @@
 // l'applique : madd naturel 2, madd joint et séparé 4, madd obligatoire 6, fin de verset 2/4/6, ghunna 2.
 // On ne signale un écart que s'il est net ET que l'alignement autour est sûr : dans le doute, on ne dit rien.
 import { TOKENS, BLANK_ID } from "./tilawa/recitation/tokens.js";
-import { GMAP, NG } from "./voix.js?v=16";
+import { GMAP, NG } from "./voix.js?v=17";
 
 const NV = TOKENS.length;
 const VOW = "َُِ";
@@ -171,6 +171,8 @@ export function measure(lp, T, units, rate, energy, al) {
 // al = forceAlign(...) sur le même verset. On ne regarde que l'intérieur de ce qui a été récité (un verset commencé
 // au milieu ou arrêté avant la fin n'est pas un oubli), et toujours avec des « ancres » nettes autour.
 const HAMZA = new Set(["ء", "ءَ", "ءُ", "ءِ"]);
+const TWINS = [["ح", "ه", "خ"], ["ع", "ء"], ["ص", "س"], ["ض", "د", "ظ"], ["ط", "ت"], ["ق", "ك"], ["ذ", "ز", "ظ"], ["ث", "س"], ["غ", "خ"]];
+const TID = new Map(); TOKENS.forEach((t, i) => { if (i !== BLANK_ID) TID.set(t, i); });
 const SURE = Math.log(0.5);
 function editDist(a, b) {
   let d = Array.from({ length: b.length + 1 }, (_, j) => j);
@@ -216,14 +218,27 @@ export function gaps(lp, T, units, al) {
   const extra = heard.filter(h => h.t > lo && h.t < hi && !explained(h));
   const runs = [];
   for (const h of extra) { const r = runs[runs.length - 1]; if (r && h.t - r[r.length - 1].t <= 10) r.push(h); else runs.push([h]); }
+  const dropOmit = new Set(); // unités déjà expliquées par un mot changé
   for (const r of runs) {
     let kp = -1; for (let k = 0; k < N; k++) if (on[k] >= 0 && on[k] <= r[0].t) kp = k;
     if (kp < 0) continue;
-    const R = r.map(h => h.gr);
+    const R = r.map(h => h.gr), heardTxt = r.map(h => TOKENS[h.id]).join("");
+    // des sons en plus là où des lettres du texte manquent : c'est un mot (ou une syllabe) changé
+    const miss = []; for (let k = kp + 1; k < N && k <= last && (skipped[k] || (on[k] >= 0 && conf[k] < Math.log(0.05))); k++) miss.push(k);
+    for (let k = kp; k >= first && (skipped[k] || (on[k] >= 0 && conf[k] < Math.log(0.05))); k--) miss.unshift(k);
+    if (miss.length) {
+      miss.forEach(k => dropOmit.add(k));
+      // ce qu'il a dit à la place : les sons en plus, et ceux posés sur les lettres attendues mais pas reconnues
+      const ons = miss.map(k => on[k]).filter(x => x >= 0), t0 = Math.min(r[0].t, ...ons) - 3, t1 = r[r.length - 1].t;
+      const sure0 = k => on[k] >= 0 && conf[k] >= Math.log(0.3);
+      const said = heard.filter(h => h.t >= t0 && h.t <= t1 && !ids.some((x, k) => sure0(k) && GMAP[x] === h.gr && h.t >= on[k] - 3 && h.t <= end[k] + 3));
+      out.push({ w: wd(miss[0]), kind: "change", heard: (said.length ? said : r).map(h => TOKENS[h.id]).join(""), expected: miss.map(tok).join(""), sure: true });
+      continue;
+    }
     // une reprise (il redit les mots d'avant, ou commence le suivant puis se reprend) n'est pas une faute
+    // (n'importe où dans le verset : en mémorisation, on reprend souvent depuis le début du verset)
     const E = ids.map(x => GMAP[x]);
     let rep = false;
-    // (n'importe où dans le verset : en mémorisation, on reprend souvent depuis le début du verset)
     for (let a = 0; a < N && !rep; a++) for (const L of [R.length - 1, R.length, R.length + 1]) {
       if (L < 1 || a + L > N) continue;
       if (editDist(R, E.slice(a, a + L)) <= Math.max(0, Math.floor(R.length / 4))) { rep = true; break; }
@@ -232,7 +247,53 @@ export function gaps(lp, T, units, al) {
     const t0 = TOKENS[r[0].id], nx = kp + 1 < N ? tok(kp + 1) : "", nb = stem(nx);
     const idgham = r.length === 1 && /^[نں]/.test(t0) && nb.length >= 2 && nb[0] === nb[1] && kp + 1 < N && wd(kp + 1) !== wd(kp);
     if (idgham) out.push({ w: wd(kp + 1), kind: "idgham", heard: t0, expected: nx, sure: true });
-    else if (r.length >= 2) out.push({ w: wd(kp), kind: "ajout", heard: r.map(h => TOKENS[h.id]).join(""), sure: true });
+    else if (r.length >= 2) out.push({ w: wd(kp), kind: "ajout", heard: heardTxt, sure: true });
+  }
+  // 3) début du verset : il a commencé autrement (« إِنَّ ٱلَّذِينَ » au lieu de « وَٱلَّذِينَ », verset qui ressemble)
+  // premières lettres « alignées » sans y croire (le modèle a entendu autre chose) : comme non dites
+  let f1 = first; while (f1 < N && f1 <= first + 6 && !(on[f1] >= 0 && conf[f1] >= Math.log(0.3))) f1++;
+  const firstOk = f1 < N && on[f1] >= 0 ? f1 : first;
+  const sure0 = k => on[k] >= 0 && conf[k] >= Math.log(0.3);
+  const explainedOk = h => { for (let k = 0; k < N; k++) if (sure0(k) && GMAP[ids[k]] === h.gr && h.t >= on[k] - 3 && h.t <= end[k] + 3) return true; return false; };
+  if (firstOk > 0 && firstOk <= 6 && on[firstOk] >= 0 && runs.every(r => !r.some(h => h.t < on[firstOk]))) {
+    const first = firstOk;
+    const pre = heard.filter(h => h.t < on[first] - 1 && !explainedOk(h));
+    const voc = pre.filter(h => VOW.includes(TOKENS[h.id].slice(-1)) || stem(TOKENS[h.id]).length > 1);
+    if (pre.length >= 1 && voc.length >= 1) {
+      const lastW = wd(first - 1);
+      out.push({ w: 0, kind: "debut", heard: pre.map(h => TOKENS[h.id]).join(""), expected: ids.slice(0, first).map(x => TOKENS[x]).join(""), words: lastW + 1, sure: true });
+      for (let k = 0; k < first; k++) dropOmit.add(k);
+    }
+  } else if (first === 0 && on[0] >= 0) {
+    // un mot ajouté juste avant le début (souvent un « وَ » ou un « فَ » en trop)
+    const pre = heard.filter(h => h.t < on[0] - 1 && !explained(h));
+    const cv = pre.filter(h => VOW.includes(TOKENS[h.id].slice(-1)));
+    if (cv.length >= 1 && pre.length <= 6) out.push({ w: 0, kind: "ajout", heard: pre.map(h => TOKENS[h.id]).join(""), start: true, sure: true });
+  }
+  // 4) lettres qui se ressemblent : à l'endroit de la lettre, le modèle préfère nettement sa « jumelle »
+  //    (ح/ه, ع/ء, ص/س, ض/د, ط/ت, ق/ك, ذ/ز/ظ, ث/س, غ/خ) ; et chadda / idghâm non fait (لّ dit comme ل)
+  for (let k = 0; k < N; k++) {
+    if (on[k] < 0 || skipped[k] || dropOmit.has(k)) continue;
+    const t = tok(k), b = stem(t), v = t.slice(b.length), c = b[0];
+    const alts = [];
+    for (const grp of TWINS) if (grp.includes(c)) for (const x of grp) if (x !== c) alts.push(b.replace(c, x).replace(new RegExp(c, "g"), x) + v);
+    if (b.length === 2 && b[0] === b[1] && !MADD.has(c) && !NAS.has(c)) alts.push(c + v); // lettre doublée dite simple
+    if (!alts.length) continue;
+    const e = TID.get(t); if (e == null) continue;
+    let be = -Infinity, ba = -Infinity, bt = null;
+    for (let f = Math.max(0, on[k] - 1); f <= Math.min(T - 1, end[k] + 1); f++) {
+      be = Math.max(be, lp[f * NV + e]);
+      for (const a of alts) { const id = TID.get(a); if (id == null) continue; const x = lp[f * NV + id]; if (x > ba) { ba = x; bt = a; } }
+    }
+    if (bt && ba - be >= 1.0 && solid(near(k, -1)) && solid(near(k, 1))) {
+      const gem = stem(bt).length === 1 && b.length === 2;
+      out.push({ w: wd(k), kind: gem ? "chadda" : "lettre", heard: bt, expected: t, margin: +(ba - be).toFixed(1), sure: true });
+    }
+  }
+  // les lettres « oubliées » déjà expliquées par un mot changé ne sont pas dites deux fois
+  for (let i = out.length - 1; i >= 0; i--) {
+    const x = out[i];
+    if ((x.kind === "mot-oublie" || x.kind === "lettre-oubliee" || x.kind === "hamza") && [...dropOmit].some(k => wd(k) === x.w)) out.splice(i, 1);
   }
   return out;
 }

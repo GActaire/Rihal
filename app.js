@@ -29,7 +29,7 @@ const saveSettings = p => store.set("settings", { ...settings(), ...p });
 let chapters = [], S = null, cur = 0, ctx = null, playing = null, calibMode = false;
 let wordEls = [], veEls = [], results = [], usrBufs = [];
 let rec = null, listen = null, pendingStart = false;
-const worker = new Worker("worker.js?v=16");
+const worker = new Worker("worker.js?v=17");
 
 /* ---------- petite base locale (IndexedDB) ---------- */
 let dbp = null;
@@ -2082,7 +2082,7 @@ const asrReady = () => AS.state === "ready";
 const awCache = new Map(); // "sourate:verset" -> mots du verset tels que le modèle les connaît
 function asrInit() {
   if (AS.w) return;
-  try { AS.w = new Worker("reco.js?v=16", { type: "module" }); }
+  try { AS.w = new Worker("reco.js?v=17", { type: "module" }); }
   catch (e) { AS.state = "error"; AS.err = "ce navigateur ne permet pas la reconnaissance vocale"; asrUi(); return; }
   AS.state = "loading"; AS.loaded = 0; AS.total = 0; AS.step = ""; asrUi();
   // le son part directement du fil d'analyse vers la reconnaissance, sans passer par l'écran
@@ -2282,10 +2282,14 @@ function asrHead(z) {
   if (z.alt) return "Un autre mot";
   if (z.items.every(it => it.kind === "oubli")) return "Mot oublié";
   const it = z.items.find(i => !i.weak) || z.items[0];
-  return { voyelle: "Voyelle changée", lettre: it.missing ? "Lettre oubliée" : "Lettre changée", ajout: "Mot en trop", hamza: "Hamza pas prononcée", idgham: "Tanwin : idghâm oublié" }[it.kind] || "Mot à revoir";
+  if (it.kind === "change") return it.start ? "Début du verset changé" : "Mot changé";
+  return { voyelle: "Voyelle changée", lettre: it.missing ? "Lettre oubliée" : it.twin ? "Lettres qui se ressemblent" : "Lettre changée", ajout: "Mot en trop", hamza: "Hamza pas prononcée", idgham: "Tanwin : idghâm oublié", chadda: "Chadda / liaison" }[it.kind] || "Mot à revoir";
 }
 function asrLine(z) {
-  const sp = z.items.find(it => ["ajout", "hamza", "idgham"].includes(it.kind) || it.missing);
+  const sp = z.items.find(it => ["change", "ajout", "hamza", "idgham", "chadda"].includes(it.kind) || it.missing || it.twin);
+  if (sp && sp.kind === "change") return sp.word ? `Tu as dit « ${sp.word} » au lieu de « ${z.text} ».` : sp.start ? `Au début du verset, tu as dit « ${sp.heard} » au lieu de « ${sp.expected} » : c'est le début d'un verset qui ressemble.` : `Dans « ${z.text} », tu as dit « ${sp.heard} » au lieu de « ${sp.expected} ».`;
+  if (sp && sp.kind === "chadda") return `Dans « ${z.text} », la lettre doublée « ${sp.expected} » a été dite simple (« ${sp.heard} ») : la liaison n'est pas faite.`;
+  if (sp && sp.twin) return `Dans « ${z.text} », j'ai entendu « ${sp.heard} » au lieu de « ${sp.expected} » : deux lettres qui se ressemblent.`;
   if (sp && sp.kind === "ajout") return `Après « ${z.text} », j'ai entendu « ${sp.heard} », qui n'est pas dans le texte (mot ajouté, ou venu d'un autre passage).`;
   if (sp && sp.kind === "hamza") return `Dans « ${z.text} », la hamza (ء) ne s'entend pas : elle doit être nette, comme un petit coup de glotte.`;
   if (sp && sp.kind === "idgham") return `Avant « ${z.text} », tu as prononcé le n du tanwin (ou du nûn) : ici il se fond dans la lettre qui suit (idghâm).`;
@@ -2299,8 +2303,12 @@ function asrLine(z) {
   if (z.alt) t = `Tu as dit « ${z.alt.text} » au lieu de « ${z.text} ». ` + t;
   return t;
 }
+const TWIN_TIP = { "ح": "ح vient du milieu de la gorge, souffle serré ; ه du fond de la gorge, souffle léger ; خ racle (comme le j espagnol).", "ه": "ه du fond de la gorge, souffle léger ; ح du milieu de la gorge, serré.", "خ": "خ racle en haut de la gorge ; ح ne racle pas ; غ est sa version sonore.", "ع": "ع se serre au milieu de la gorge, avec la voix ; ء est un simple coup de glotte.", "ء": "ء est un coup de glotte bref ; ع se serre au milieu de la gorge.", "ص": "ص est emphatique (langue en cuillère, son plein) ; س est fin.", "س": "س est fin ; ص est emphatique, son plein.", "ض": "ض : le côté de la langue contre les molaires, son plein ; د est léger, au bout de la langue.", "د": "د léger, bout de la langue ; ض emphatique.", "ظ": "ظ : bout de la langue entre les dents, emphatique ; ذ est fin ; ز sans les dents.", "ذ": "ذ : bout de la langue entre les dents, fin ; ز sans les dents ; ظ emphatique.", "ز": "ز : la langue derrière les dents ; ذ entre les dents.", "ط": "ط est emphatique et rebondit (qalqala) ; ت est léger.", "ت": "ت est léger ; ط est emphatique.", "ق": "ق du fond de la bouche, contre la luette, et rebondit ; ك plus en avant.", "ك": "ك plus en avant ; ق tout au fond, contre la luette.", "ث": "ث : la langue entre les dents ; س derrière les dents.", "غ": "غ gargarise en haut de la gorge, avec la voix ; خ sans la voix." };
 function asrAdvice(z) {
-  const sp = z.items.find(it => ["ajout", "hamza", "idgham"].includes(it.kind));
+  const sp = z.items.find(it => ["change", "ajout", "hamza", "idgham", "chadda"].includes(it.kind) || it.twin);
+  if (sp && sp.kind === "change") return sp.start ? "Les débuts de versets qui se ressemblent (mutashâbihât) se mélangent facilement : retiens le premier mot de ce verset avec son sens, et relis les deux versets côte à côte." : "Relis ce mot avec le texte sous les yeux et son sens (bouton « Sens »), puis récite-le trois fois correctement.";
+  if (sp && sp.kind === "chadda") return "Une lettre avec chadda se dit deux fois : tiens-la un instant avant la voyelle. Après un tanwin ou un nûn sâkin, ل et ر se doublent (idghâm) ; م et ن se doublent avec 2 temps de ghunna.";
+  if (sp && sp.twin) { const c = (sp.expected || "").replace(/[ًٌٍَُِّْ]/g, "")[0]; return (TWIN_TIP[c] ? TWIN_TIP[c] + " " : "") + "Redis la syllabe lentement, puis le mot entier."; }
   if (sp && sp.kind === "ajout") return "Relis le passage avec le texte sous les yeux : ce mot n'y est pas. S'il vient d'un verset qui ressemble, compare les deux.";
   if (sp && sp.kind === "hamza") return "Arrête brièvement le souffle dans la gorge juste avant la voyelle, puis relâche : « ء ». Redis le mot lentement, puis normalement.";
   if (sp && sp.kind === "idgham") return "Tanwin ou nûn sâkin suivi de ل ou ر : on ne dit pas le n, on enchaîne directement sur la lettre doublée. Suivi de م ou ن : on garde le son dans le nez 2 temps (ghunna). Réécoute al-Husary sur ce passage.";
@@ -2340,6 +2348,8 @@ function asrHowTo(z) {
     if (it.kind === "voyelle") { box.appendChild(row("Tu as dit", syl(it.letter, it.to), "usr k-diff")); box.appendChild(row("À dire", syl(it.letter, it.from), "ref")); }
     else if (it.kind === "lettre") { box.appendChild(row("Tu as dit", it.heard || "—", "usr k-diff")); box.appendChild(row("À dire", it.expected, "ref")); }
     else if (it.kind === "ajout") box.appendChild(row("En trop", it.heard, "usr k-diff"));
+    else if (it.kind === "change") { box.appendChild(row("Tu as dit", it.word || it.heard, "usr k-diff")); box.appendChild(row("À dire", it.word ? z.text : it.expected, "ref")); }
+    else if (it.kind === "chadda") { box.appendChild(row("Tu as dit", it.heard, "usr k-diff")); box.appendChild(row("À dire", it.expected, "ref")); }
     else if (it.kind === "idgham") { box.appendChild(row("Tu as dit", it.heard + " " + it.expected, "usr k-diff")); box.appendChild(row("À dire", it.expected, "ref")); }
   });
   if (z.alt) {

@@ -320,8 +320,9 @@ export function diagnose(lp, T, units, { margin = 2.3, letterMargin = 3.2 } = {}
       const th = TOKENS[h], te = TOKENS[e], vowel = stemOf(th) === stemOf(te);
       if (c < (vowel ? margin : letterMargin)) continue; // le modèle hésite : on ne dit rien plutôt que de se tromper
       // ancres : la lettre d'avant et celle d'après doivent être bien reconnues (sinon l'alignement lui-même est douteux)
-      const before = same(ops[k - 1] || [-1, -1]), after = same(ops[k + 1] || [-1, -1]);
-      if (vowel ? !(before && after) : !(before || after)) continue;
+      // (une lettre bien reconnue à 2 ou 3 unités près suffit : un mot changé a plusieurs lettres changées d'affilée)
+      const anc = (d, n) => { for (let q = 1; q <= n; q++) if (same(ops[k + d * q] || [-1, -1])) return true; return false; };
+      if (vowel ? !(anc(-1, 2) && anc(1, 2)) : !(anc(-1, 3) || anc(1, 3))) continue;
       out.push({ w: units.word[ej], kind: vowel ? "voyelle" : "lettre", heard: th, expected: te, letter: stemOf(te).slice(-1), from: vowelOf(te), to: vowelOf(th), sure: +c.toFixed(1), u: ej });
     } else if (ej >= 0) {
       out.push({ w: units.word[ej], kind: "oubli", expected: TOKENS[exp[ej]], u: ej, weak: true });
