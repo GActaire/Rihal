@@ -29,7 +29,7 @@ const saveSettings = p => store.set("settings", { ...settings(), ...p });
 let chapters = [], S = null, cur = 0, ctx = null, playing = null, calibMode = false;
 let wordEls = [], veEls = [], results = [], usrBufs = [];
 let rec = null, listen = null, pendingStart = false;
-const worker = new Worker("worker.js?v=15");
+const worker = new Worker("worker.js?v=16");
 
 /* ---------- petite base locale (IndexedDB) ---------- */
 let dbp = null;
@@ -856,7 +856,7 @@ const RULE = {
   munfasil: ["Madd séparé", "Voyelle longue en fin de mot, et hamza au début du mot suivant : 4 à 5 temps."],
   gen: ["Voyelle longue", "Cette voyelle se tient plus longtemps qu'une voyelle courte."],
   extra: ["Voyelle courte", "Ici la voyelle est courte (1 temps) : elle ne s'allonge pas."],
-  ghunna: ["Ghunna", "Son nasal (dans le nez) tenu 2 temps : nûn ou mîm avec chadda, ikhfâ', iqlâb, idghâm avec ghunna. Al-Husary la marque toujours nettement."],
+  ghunna: ["Ghunna", "Son nasal (dans le nez) tenu 2 temps : nûn ou mîm avec chadda, ikhfâ', iqlâb, idghâm avec ghunna (par exemple un tanwin suivi de م ou ن). Al-Husary la marque toujours nettement."],
   diff: ["Passage différent", "Ta voix ne correspond pas au texte à cet endroit : un mot sauté, changé, ou une hésitation."],
   asr: ["Prononciation", "La reconnaissance a comparé chaque lettre et chaque voyelle que tu as dites au texte du Coran. Elle ne signale un écart que lorsqu'elle est nettement sûre d'elle."]
 };
@@ -888,7 +888,7 @@ function advice(it) {
     case "lazim": return c ? "Tiens-la sur 6 temps : c'est le madd le plus long, il est obligatoire." : "Raccourcis un peu : 6 temps, pas plus.";
     case "muttasil": case "munfasil": return c ? "Tiens-la plus longtemps : 4 à 5 temps." : "Raccourcis : 4 à 5 temps suffisent.";
     case "arid": return c ? "En fin de verset, la voyelle longue se tient au moins 2 temps (al-Husary en fait souvent 4)." : "En fin de verset, le récitateur la tient moins longtemps.";
-    case "ghunna": return c ? "Garde le son dans le nez 2 temps avant de passer à la lettre suivante, comme al-Husary." : "Raccourcis le son nasal : 2 temps suffisent.";
+    case "ghunna": return c ? "Garde le son dans le nez 2 temps avant de passer à la lettre suivante, comme al-Husary. Si c'est un tanwin suivi de م ou ن, ne l'avale pas : il se transforme en ce son nasal tenu." : "Raccourcis le son nasal : 2 temps suffisent.";
     default: return c ? "Allonge cette voyelle, comme le récitateur." : "Raccourcis cette voyelle, comme le récitateur.";
   }
 }
@@ -2082,7 +2082,7 @@ const asrReady = () => AS.state === "ready";
 const awCache = new Map(); // "sourate:verset" -> mots du verset tels que le modèle les connaît
 function asrInit() {
   if (AS.w) return;
-  try { AS.w = new Worker("reco.js?v=15", { type: "module" }); }
+  try { AS.w = new Worker("reco.js?v=16", { type: "module" }); }
   catch (e) { AS.state = "error"; AS.err = "ce navigateur ne permet pas la reconnaissance vocale"; asrUi(); return; }
   AS.state = "loading"; AS.loaded = 0; AS.total = 0; AS.step = ""; asrUi();
   // le son part directement du fil d'analyse vers la reconnaissance, sans passer par l'écran
@@ -2252,7 +2252,7 @@ function mergeAsr(vi) {
     }
     // madd ou ghunna repéré seulement par la mesure sur ta voix (le récitateur n'a pas pu être aligné ici) : écart net seulement
     d.dur.forEach((a, k) => {
-      if (used.has(a) || a.verdict === "ok" || !a.sure) return;
+      if (used.has(a) || a.verdict === "ok" || (!a.sure && a.kind !== "ghunna")) return;
       const type = TYPE_OF(a);
       items.push({ w: a.w, type, kind: a.verdict, exp: type === "arid" ? 2 : a.exp, got: a.got, mi: 2000 + k, voice: true, syl: null });
     });
@@ -2282,9 +2282,14 @@ function asrHead(z) {
   if (z.alt) return "Un autre mot";
   if (z.items.every(it => it.kind === "oubli")) return "Mot oublié";
   const it = z.items.find(i => !i.weak) || z.items[0];
-  return it.kind === "voyelle" ? "Voyelle changée" : it.kind === "lettre" ? "Lettre changée" : "Mot à revoir";
+  return { voyelle: "Voyelle changée", lettre: it.missing ? "Lettre oubliée" : "Lettre changée", ajout: "Mot en trop", hamza: "Hamza pas prononcée", idgham: "Tanwin : idghâm oublié" }[it.kind] || "Mot à revoir";
 }
 function asrLine(z) {
+  const sp = z.items.find(it => ["ajout", "hamza", "idgham"].includes(it.kind) || it.missing);
+  if (sp && sp.kind === "ajout") return `Après « ${z.text} », j'ai entendu « ${sp.heard} », qui n'est pas dans le texte (mot ajouté, ou venu d'un autre passage).`;
+  if (sp && sp.kind === "hamza") return `Dans « ${z.text} », la hamza (ء) ne s'entend pas : elle doit être nette, comme un petit coup de glotte.`;
+  if (sp && sp.kind === "idgham") return `Avant « ${z.text} », tu as prononcé le n du tanwin (ou du nûn) : ici il se fond dans la lettre qui suit (idghâm).`;
+  if (sp && sp.missing) return `Dans « ${z.text} », je n'ai pas entendu « ${sp.expected} ».`;
   const om = z.items.filter(it => it.kind === "oubli").map(it => it.expected).join("");
   if (z.items.every(it => it.kind === "oubli")) return `Je n'ai pas entendu ce mot : « ${z.text} ».`;
   const parts = z.items.filter(it => !it.weak).slice(0, 3).map(it => it.kind === "voyelle" ? `sur la lettre ${it.letter}, tu as dit ${VNAME[it.to] || it.to} au lieu de ${VNAME[it.from] || it.from}` : it.kind === "lettre" ? `j'ai entendu « ${it.heard} » au lieu de « ${it.expected} »` : "");
@@ -2295,6 +2300,10 @@ function asrLine(z) {
   return t;
 }
 function asrAdvice(z) {
+  const sp = z.items.find(it => ["ajout", "hamza", "idgham"].includes(it.kind));
+  if (sp && sp.kind === "ajout") return "Relis le passage avec le texte sous les yeux : ce mot n'y est pas. S'il vient d'un verset qui ressemble, compare les deux.";
+  if (sp && sp.kind === "hamza") return "Arrête brièvement le souffle dans la gorge juste avant la voyelle, puis relâche : « ء ». Redis le mot lentement, puis normalement.";
+  if (sp && sp.kind === "idgham") return "Tanwin ou nûn sâkin suivi de ل ou ر : on ne dit pas le n, on enchaîne directement sur la lettre doublée. Suivi de م ou ن : on garde le son dans le nez 2 temps (ghunna). Réécoute al-Husary sur ce passage.";
   if (z.alt) return `Ce mot que tu as dit existe ailleurs dans le Coran (${surName(z.alt.s)}, verset ${z.alt.a}) : attention à ne pas mélanger les deux passages. Relis le mot avec ses voyelles, puis réécoute le récitateur.`;
   const it = z.items.find(i => !i.weak) || z.items[0];
   if (it.kind === "voyelle") return `Regarde la voyelle au-dessus ou au-dessous du ${it.letter} : ${VNAME[it.from] || it.from}. Redis la syllabe lentement, puis le mot entier.`;
@@ -2329,7 +2338,9 @@ function asrHowTo(z) {
   if (z.alt) { box.appendChild(row("Tu as dit", z.alt.text, "usr k-diff")); box.appendChild(row("À dire", z.text, "ref")); }
   else z.items.slice(0, 3).forEach(it => {
     if (it.kind === "voyelle") { box.appendChild(row("Tu as dit", syl(it.letter, it.to), "usr k-diff")); box.appendChild(row("À dire", syl(it.letter, it.from), "ref")); }
-    else if (it.kind === "lettre") { box.appendChild(row("Tu as dit", it.heard, "usr k-diff")); box.appendChild(row("À dire", it.expected, "ref")); }
+    else if (it.kind === "lettre") { box.appendChild(row("Tu as dit", it.heard || "—", "usr k-diff")); box.appendChild(row("À dire", it.expected, "ref")); }
+    else if (it.kind === "ajout") box.appendChild(row("En trop", it.heard, "usr k-diff"));
+    else if (it.kind === "idgham") { box.appendChild(row("Tu as dit", it.heard + " " + it.expected, "usr k-diff")); box.appendChild(row("À dire", it.expected, "ref")); }
   });
   if (z.alt) {
     const md = morphDiff(z.alt.m, z.alt.m0);

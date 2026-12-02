@@ -3,8 +3,8 @@
 // (studio, téléphone, débutants) — licence NPL-1.2, voir models/NOTICE.txt.
 // Moteur de recherche et de suivi mot à mot : @tilawa/core (licence MIT), compilé dans tilawa/.
 import { createZipformerSession } from "./tilawa/recitation/session.js";
-import * as VX from "./voix.js?v=15";
-import * as DUR from "./duree.js?v=15";
+import * as VX from "./voix.js?v=16";
+import * as DUR from "./duree.js?v=16";
 
 const ORT_CDN = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.24.2/dist/";
 const MODEL = "models/zipformer_a0w_ep1_a05.int8.onnx", CORPUS = "models/zipformer_quran.json";
@@ -381,7 +381,7 @@ function lexicon() { // tous les mots du Coran (forme prononcée) -> première o
 }
 async function morpho() {
   if (MORPHO) return MORPHO;
-  if (!morphoP) morphoP = fetch("data/morpho.json?v=15").then(r => r.ok ? r.json() : null).catch(() => null);
+  if (!morphoP) morphoP = fetch("data/morpho.json?v=16").then(r => r.ok ? r.json() : null).catch(() => null);
   MORPHO = await morphoP; return MORPHO;
 }
 const morphOf = (M, s, a, w) => { try { const x = M[s - 1][a - 1]; return x ? x[w] : null; } catch (_) { return null; } };
@@ -394,11 +394,14 @@ async function diagVerse(V, gEnd) {
     idx.forEach((k, t) => lp.set(RING.lp.subarray(k * 251, (k + 1) * 251), t * 251));
     const W = verseWords(V.s, V.a), units = VX.verseUnits(W.map(z => z[1]));
     const d = VX.diagnose(lp, T, units);
+    // alignement du texte sur ce qui a été entendu : mots oubliés ou ajoutés, hamza, idghâm du tanwin
+    let al = null, gp = [];
+    try { al = DUR.forceAlign(lp, T, units.ids); gp = DUR.gaps(lp, T, units, al).filter(x => x.sure); if (DBG && gp.length) console.log("RECO écarts", V.s + ":" + V.a, JSON.stringify(gp)); } catch (err) { if (DBG) console.log("RECO écarts", err); }
     // durée des madds et des ghunna, mesurée sur ta voix, à ton rythme
     let dur = null;
     try {
       const en = new Float32Array(T); idx.forEach((k, t) => { en[t] = enAt(RING.g[k]); });
-      const r = DUR.measure(lp, T, units, RATE, en);
+      const r = DUR.measure(lp, T, units, RATE, en, al);
       dur = r.unit ? r.items.map(x => ({ w: x.w, kind: x.kind, exp: x.exp, got: x.got, raw: x.raw, verdict: x.verdict, sure: x.sure, end: x.end, pause: x.pause })) : null;
       if (DBG) console.log("RECO durées", V.s + ":" + V.a, JSON.stringify(r.unit), JSON.stringify(dur));
     } catch (err) { if (DBG) console.log("RECO durées", err); }
@@ -409,6 +412,16 @@ async function diagVerse(V, gEnd) {
     const allOm = z => z.items.every(i => i.kind === "oubli"), om = new Set(words.filter(allOm).map(z => z.w)), drop = new Set();
     for (const w of om) { let a = w, b = w; while (om.has(a - 1)) a--; while (om.has(b + 1)) b++; if (b - a + 1 >= 3) for (let k = a - 1; k <= b + 1; k++) drop.add(k); }
     if (drop.size) for (let i = words.length - 1; i >= 0; i--) if (drop.has(words[i].w)) words.splice(i, 1);
+    // écarts vus par l'alignement (sûrs) : ils complètent ou remplacent ceux du décodage
+    const ITEM = { "mot-oublie": x => ({ kind: "oubli", expected: W[x.w] && W[x.w][2] }), "lettre-oubliee": x => ({ kind: "lettre", heard: "", expected: x.expected, missing: true }), hamza: x => ({ kind: "hamza", expected: x.expected }), idgham: x => ({ kind: "idgham", heard: x.heard, expected: x.expected }), ajout: x => ({ kind: "ajout", heard: x.heard }) };
+    for (const x of gp) {
+      const it = ITEM[x.kind] && ITEM[x.kind](x); if (!it) continue;
+      let z = words.find(q => q.w === x.w);
+      if (!z) { z = { w: x.w, text: W[x.w] && W[x.w][2], changed: x.kind === "mot-oublie", heard: "", items: [] }; words.push(z); }
+      if (x.kind === "mot-oublie") { z.items = [it]; z.changed = true; z.alt = null; }
+      else if (!z.items.some(i => i.kind === it.kind && i.expected === it.expected && i.heard === it.heard)) z.items.push(it);
+    }
+    words.sort((a, b) => a.w - b.w);
     if (!words.length) { post({ t: "diag", s: V.s, a: V.a, words: [], dur, aw }); return; }
     // un autre mot du Coran ? (souvent : un verset qui ressemble)
     const L = lexicon(), M = words.some(z => z.changed) ? await morpho() : null;
