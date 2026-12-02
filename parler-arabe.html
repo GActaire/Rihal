@@ -41,7 +41,12 @@
   .tools button{border:1px solid var(--line);background:var(--field);border-radius:999px;padding:3px 10px;font-size:13px;color:var(--muted);cursor:pointer}
   .fr{display:none;margin-top:6px;font-size:14px;color:var(--muted);font-style:italic}
   .fr.show{display:block}
-  .typing{color:var(--muted);font-size:22px;letter-spacing:3px}
+  .typing{color:var(--muted);font-size:15px}
+  .typing b{display:inline-block;animation:blink 1.2s infinite;font-size:22px;letter-spacing:3px}
+  @keyframes blink{50%{opacity:.25}}
+  #bar #btnOral{flex:.8}
+  #bar #btnOral.on{background:var(--warn);border-color:var(--warn);color:#fff}
+  .listen{align-self:center;color:var(--green);font-size:14px}
   .err{align-self:center;color:var(--warn);font-size:14px;text-align:center;max-width:90%}
   .hint{align-self:center;color:var(--muted);font-size:13px;text-align:center;max-width:90%}
   #composer{display:flex;gap:8px;align-items:flex-end;padding:10px 12px;background:var(--card);border-top:1px solid var(--line)}
@@ -93,8 +98,9 @@
   <button class="round" id="btnSend" aria-label="Envoyer">➤</button>
 </div>
 <div id="bar">
+  <button id="btnOral">🗣️ Oral</button>
   <button id="btnBilan">Bilan / corrections</button>
-  <button id="btnNew">Nouvelle conversation</button>
+  <button id="btnNew">Nouvelle</button>
 </div>
 
 <dialog id="settings">
@@ -119,7 +125,9 @@
     </label>
     <label class="row"><input type="checkbox" id="fVoice"> Lire les réponses à voix haute automatiquement</label>
     <label>Vitesse de la voix <input type="range" id="fRate" min="0.5" max="1.2" step="0.05"></label>
-    <label class="row"><input type="checkbox" id="fAutoSend"> Envoyer direct après la dictée (sinon tu relis avant)</label>
+    <p>Bouton <b>🗣️ Oral</b> (en bas) : le tuteur parle, puis le micro s'ouvre tout seul et ta réponse part dès que tu t'arrêtes de parler. Tu peux taper au clavier quand tu veux, ça coupe le micro.</p>
+    <label class="row"><input type="checkbox" id="fAutoSend"> Hors mode oral : envoyer direct après la dictée 🎤</label>
+    <p id="diag"></p>
     <label>Modèle
       <input type="text" id="fModel" placeholder="auto">
       <small>Laisse « auto » : l'appli prend le meilleur modèle gratuit et passe au suivant si le quota du jour est épuisé.</small>
@@ -147,77 +155,114 @@
 (() => {
   const LS = 'rihal_parler_arabe_v1';
   const API = 'https://generativelanguage.googleapis.com/v1beta';
+  const TIMEOUT = 40000;
   const $ = id => document.getElementById(id);
 
   const S = Object.assign({
     key: '', lesson: 12, extra: '', model: 'auto',
-    autoVoice: true, rate: 0.85, autoSend: false,
-    history: [], bilan: ''
+    autoVoice: true, rate: 0.85, autoSend: false, oral: true,
+    history: [], bilan: '', lastModel: ''
   }, load());
 
   function load(){ try { return JSON.parse(localStorage.getItem(LS)) || {}; } catch(e){ return {}; } }
   function save(){ try { localStorage.setItem(LS, JSON.stringify(S)); } catch(e){} }
 
   const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  function toast(t){ const el=$('toast'); el.textContent=t; el.classList.add('show'); clearTimeout(toast._t); toast._t=setTimeout(()=>el.classList.remove('show'),3200); }
+  function toast(t){ const el=$('toast'); el.textContent=t; el.classList.add('show'); clearTimeout(toast._t); toast._t=setTimeout(()=>el.classList.remove('show'),3500); }
 
   /* ---------- Voix (lecture) ---------- */
-  let arVoice = null;
+  let arVoice = null, warnedVoice = false;
   function pickVoice(){
     if(!('speechSynthesis' in window)) return;
     const v = speechSynthesis.getVoices();
     arVoice = v.find(x => /^ar[-_]SA/i.test(x.lang)) || v.find(x => /^ar/i.test(x.lang)) || null;
   }
   if('speechSynthesis' in window){ pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
-  function speak(text){
-    if(!('speechSynthesis' in window)){ toast("Pas de synthèse vocale sur ce navigateur"); return; }
+  function speak(text, onEnd){
+    if(!('speechSynthesis' in window)){ if(onEnd) onEnd(); return; }
     speechSynthesis.cancel();
+    if(!arVoice && !warnedVoice && speechSynthesis.getVoices().length){
+      warnedVoice = true;
+      toast("Pas de voix arabe trouvée : Paramètres Android > Synthèse vocale > installe l'arabe");
+    }
     const u = new SpeechSynthesisUtterance(text);
     u.lang = arVoice ? arVoice.lang : 'ar-SA';
     if(arVoice) u.voice = arVoice;
     u.rate = S.rate;
+    let done = false;
+    const finish = () => { if(done) return; done = true; clearTimeout(guard); if(onEnd) onEnd(); };
+    // filet de sécurité si le navigateur n'envoie jamais "onend"
+    const guard = setTimeout(finish, 2500 + text.length * 140 / S.rate);
+    u.onend = finish; u.onerror = finish;
     speechSynthesis.speak(u);
   }
 
   /* ---------- Micro (dictée) ---------- */
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   let rec = null, listening = false;
-  $('btnMic').onclick = () => {
+  function stopListening(){ if(rec && listening){ try { rec.abort(); } catch(e){} } }
+  function startListening(sendWhenDone){
     if(!SR){ toast("Dictée non dispo : utilise Chrome sur la tablette"); return; }
-    if(listening){ rec.stop(); return; }
+    if(listening || busy) return;
     if('speechSynthesis' in window) speechSynthesis.cancel();
     rec = new SR();
     rec.lang = 'ar-SA';
     rec.interimResults = true;
     rec.continuous = false;
     const base = $('input').value.trim() ? $('input').value.trim() + ' ' : '';
-    let finalText = '';
+    let heard = '';
     rec.onresult = e => {
       let t = '';
       for(const r of e.results) t += r[0].transcript;
-      finalText = t;
+      heard = t;
       $('input').value = base + t;
       autosize();
     };
-    rec.onerror = e => { if(e.error !== 'no-speech' && e.error !== 'aborted') toast('Micro : ' + e.error); };
-    rec.onend = () => {
-      listening = false; $('btnMic').classList.remove('on');
-      if(S.autoSend && finalText.trim()) send();
+    rec.onerror = e => {
+      if(e.error === 'not-allowed') toast("Autorise le micro pour Rihal dans Chrome");
+      else if(e.error === 'no-speech') { if(S.oral) toast("Je t'ai pas entendu : appuie sur 🎤 quand t'es prêt"); }
+      else if(e.error !== 'aborted') toast('Micro : ' + e.error);
     };
-    rec.start(); listening = true; $('btnMic').classList.add('on');
+    rec.onend = () => {
+      listening = false; $('btnMic').classList.remove('on'); setListenHint(false);
+      if(sendWhenDone && heard.trim()) send();
+    };
+    try { rec.start(); } catch(e){ toast("Appuie sur 🎤 pour parler"); return; }
+    listening = true; $('btnMic').classList.add('on'); setListenHint(true);
+  }
+  function setListenHint(on){
+    const old = document.querySelector('.listen'); if(old) old.remove();
+    if(on){ const d = document.createElement('div'); d.className = 'listen'; d.textContent = '🎙️ Je t\'écoute… (parle en arabe)'; $('chat').appendChild(d); scrollDown(); }
+  }
+  $('btnMic').onclick = () => {
+    if(listening){ rec.stop(); return; }
+    startListening(S.oral || S.autoSend);
   };
+  // dès que tu touches le clavier, le micro se coupe
+  $('input').addEventListener('focus', () => { if(listening) stopListening(); });
 
   /* ---------- Gemini ---------- */
   let modelList = null;
+  const noThink = new Set(); // modèles qui refusent le réglage de réflexion
   async function apiError(r){
     let msg = 'Erreur ' + r.status;
     try { const j = await r.json(); if(j.error && j.error.message) msg = j.error.message; } catch(e){}
     const err = new Error(msg); err.status = r.status; return err;
   }
+  async function fetchT(url, opts){
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), TIMEOUT);
+    try { return await fetch(url, Object.assign({}, opts, { signal: ctl.signal })); }
+    finally { clearTimeout(t); }
+  }
   async function listModels(){
     if(modelList) return modelList;
-    const r = await fetch(API + '/models?pageSize=1000', { headers: { 'x-goog-api-key': S.key } });
-    if(!r.ok) throw await apiError(r);
+    const r = await fetchT(API + '/models?pageSize=1000', { headers: { 'x-goog-api-key': S.key } });
+    if(!r.ok){
+      const e = await apiError(r);
+      if(r.status === 400 || r.status === 401 || r.status === 403) e.message = "Clé API refusée (" + e.message + "). Vérifie-la dans ⚙︎";
+      throw e;
+    }
     const j = await r.json();
     const names = (j.models || [])
       .filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
@@ -231,56 +276,84 @@
     modelList = flash.length ? flash : ['gemini-2.5-flash', 'gemini-2.5-flash-lite'];
     return modelList;
   }
-  async function generate(body){
+  // réflexion courte = réponse plus rapide
+  function thinkingFor(m){
+    if(/^gemini-2\.5-flash/.test(m)) return { thinkingBudget: 0 };
+    if(/^gemini-[3-9]/.test(m)) return { thinkingLevel: 'low' };
+    return null;
+  }
+  function extractText(j){
+    const parts = (j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || [];
+    return parts.filter(p => !p.thought).map(p => p.text || '').join('').trim();
+  }
+  async function callModel(m, body, withThinking){
+    const b = JSON.parse(JSON.stringify(body));
+    const th = withThinking && thinkingFor(m);
+    if(th){ b.generationConfig = b.generationConfig || {}; b.generationConfig.thinkingConfig = th; }
+    return fetchT(`${API}/models/${m}:generateContent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': S.key },
+      body: JSON.stringify(b)
+    });
+  }
+  // validate(text) -> objet ou null (null = réponse inutilisable, on essaie le modèle suivant)
+  async function generate(body, validate){
     const list = (S.model && S.model !== 'auto') ? [S.model] : await listModels();
     let lastErr = new Error('Aucun modèle disponible');
     for(const m of list){
       let r;
       try {
-        r = await fetch(`${API}/models/${m}:generateContent`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': S.key },
-          body: JSON.stringify(body)
-        });
-      } catch(e){ throw new Error("Pas de connexion internet ?"); }
+        r = await callModel(m, body, !noThink.has(m));
+        if(r.status === 400 && !noThink.has(m)){
+          const e = await apiError(r);
+          if(/api.?key|unauthenticated/i.test(e.message)){ e.message = "Clé API refusée. Vérifie-la dans ⚙︎"; throw e; }
+          noThink.add(m);
+          r = await callModel(m, body, false); // peut-être que ce modèle n'accepte pas le réglage de réflexion
+        }
+      } catch(e){
+        if(e.name === 'AbortError'){ lastErr = new Error('Le modèle ' + m + ' ne répond pas'); continue; }
+        if(e.status) throw e;
+        lastErr = new Error("Pas de connexion internet ?"); continue;
+      }
       if(r.ok){
         const j = await r.json();
-        const parts = (j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || [];
-        const text = parts.filter(p => !p.thought).map(p => p.text || '').join('');
-        if(text) return text;
-        lastErr = new Error('Réponse vide'); continue;
+        const text = extractText(j);
+        const out = text && (validate ? validate(text) : text);
+        if(out){ S.lastModel = m; save(); return out; }
+        const why = (j.candidates && j.candidates[0] && j.candidates[0].finishReason) || (j.promptFeedback && j.promptFeedback.blockReason) || 'vide';
+        lastErr = new Error('Réponse vide (' + why + ')'); continue;
       }
       lastErr = await apiError(r);
-      if((r.status === 400 || r.status === 403) && /api.?key|permission|unauthenticated/i.test(lastErr.message)){
-        lastErr.message = "Clé API refusée. Vérifie-la dans les réglages ⚙︎"; throw lastErr;
-      }
-      // 429 (quota), 404, 5xx… → on essaie le modèle suivant
+      if((r.status === 401 || r.status === 403)){ lastErr.message = "Clé API refusée. Vérifie-la dans ⚙︎"; throw lastErr; }
+      // 429 (quota), 404, 5xx… → modèle suivant
     }
-    if(lastErr.status === 429) lastErr.message = "Quota gratuit du jour épuisé sur tous les modèles. Réessaie demain (ça se recharge chaque jour).";
+    if(lastErr.status === 429) lastErr.message = "Quota gratuit du jour épuisé sur tous les modèles. Ça se recharge demain.";
     throw lastErr;
   }
 
   function systemPrompt(){
     return `Tu es un partenaire de conversation en arabe pour Yt, un étudiant francophone qui apprend l'arabe avec la méthode de Médine (Durûs al-lugha al-ʿarabiyya, Dr V. Abdur Rahim), tome 1. Il a étudié les leçons 1 à ${S.lesson} du tome 1.${S.extra.trim() ? ' Thèmes / mots qu\'il veut travailler en ce moment : ' + S.extra.trim() + '.' : ''}
 
+BUT : une conversation spontanée et naturelle, comme entre deux amis, pour qu'il s'entraîne à parler. Il peut répondre à l'oral (dictée vocale) ou à l'écrit.
+
 RÈGLES :
 - Tu parles UNIQUEMENT en arabe standard (fusha), entièrement vocalisé : harakat sur chaque mot.
 - Utilise seulement le vocabulaire et la grammaire vus dans le tome 1 jusqu'à la leçon ${S.lesson}. Si un mot plus avancé est vraiment nécessaire, garde-le très simple.
-- Réponses très courtes : 1 à 3 phrases simples. Une vraie conversation : réagis à ce qu'il dit, puis pose en général UNE question simple pour relancer. Varie les sujets du quotidien (la fac, la famille, la maison, la mosquée, les objets, les lieux, les gens…), dans l'esprit des dialogues du livre.
-- Ne le corrige PAS pendant la conversation et ne fais pas de remarques en français. Si une erreur empêche de comprendre, reprends simplement sa phrase de façon correcte au début de ta réponse (naturellement, comme dans une vraie discussion) puis continue.
-- S'il te pose une question (en arabe ou en français), réponds-y en arabe simple. S'il demande le sens d'un mot, explique-le en arabe très simple (et la traduction ira dans "fr").
-- Ses messages peuvent venir d'une dictée vocale : n'utilise pas l'absence de harakat ni les erreurs évidentes de transcription comme des fautes.
+- Réponses très courtes : 1 à 3 phrases simples. Réagis à ce qu'il dit (montre de l'intérêt, rebondis, donne un petit détail sur toi), puis relance avec UNE question simple. Varie les sujets du quotidien (la fac, la famille, la maison, la mosquée, les amis, les objets, les lieux…), dans l'esprit des dialogues du livre.
+- Ne le corrige PAS pendant la conversation et ne fais aucune remarque en français. Si une erreur empêche de comprendre, reprends simplement sa phrase de façon correcte au début de ta réponse (naturellement, comme dans une vraie discussion) puis continue.
+- S'il te pose une question (en arabe ou en français), réponds-y en arabe simple. S'il demande le sens d'un mot, explique-le en arabe très simple (la traduction ira dans "fr").
+- Ses messages viennent souvent d'une dictée vocale : l'absence de harakat et les erreurs évidentes de transcription ne sont pas des fautes.
 
-FORMAT (JSON) :
-- "reponse" : ta réponse en arabe vocalisé.
+FORMAT : un objet JSON {"reponse": "...", "fr": "...", "erreurs": [...]}
+- "reponse" : ta réponse en arabe vocalisé (jamais vide).
 - "fr" : la traduction française de ta réponse.
-- "erreurs" : liste des erreurs de SON DERNIER message uniquement (en français, court : « ce qu'il a dit » → « forme correcte » + la règle en quelques mots). Liste vide s'il n'y a pas d'erreur ou si c'est le début.`;
+- "erreurs" : les erreurs de SON DERNIER message uniquement (en français, court : « ce qu'il a dit » → « forme correcte » + la règle en quelques mots). Liste vide s'il n'y a pas d'erreur ou si c'est le début.`;
   }
 
   function buildContents(){
-    const c = [{ role: 'user', parts: [{ text: '(Début de la conversation : salue-moi et pose-moi une première question simple.)' }] }];
+    const c = [{ role: 'user', parts: [{ text: '(Début de la conversation : salue-moi chaleureusement et lance la discussion avec une première question simple.)' }] }];
     for(const h of S.history){
-      if(h.role === 'ai') c.push({ role: 'model', parts: [{ text: h.raw || JSON.stringify({ reponse: h.text, fr: h.fr, erreurs: [] }) }] });
+      if(h.role === 'ai') c.push({ role: 'model', parts: [{ text: JSON.stringify({ reponse: h.text, fr: h.fr, erreurs: [] }) }] });
       else c.push({ role: 'user', parts: [{ text: h.text }] });
     }
     return c;
@@ -296,32 +369,57 @@ FORMAT (JSON) :
     required: ['reponse', 'fr', 'erreurs']
   };
 
+  // lit la réponse du modèle, même si le format n'est pas parfait
+  function parseReply(raw){
+    let t = raw.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '').trim();
+    let obj = null;
+    try { obj = JSON.parse(t); } catch(e){
+      const m = t.match(/\{[\s\S]*\}/);
+      if(m){ try { obj = JSON.parse(m[0]); } catch(e2){} }
+    }
+    if(Array.isArray(obj)) obj = obj[0];
+    if(obj && typeof obj === 'object'){
+      let rep = obj.reponse || obj['réponse'] || obj.response || obj.reply || obj.text || '';
+      if(!rep){ const firstAr = Object.values(obj).find(v => typeof v === 'string' && /[؀-ۿ]/.test(v)); rep = firstAr || ''; }
+      if(!String(rep).trim()) return null;
+      return { reponse: String(rep).trim(), fr: obj.fr || obj.traduction || '', erreurs: Array.isArray(obj.erreurs) ? obj.erreurs : [] };
+    }
+    // texte brut : on le prend s'il contient de l'arabe
+    return /[؀-ۿ]/.test(t) ? { reponse: t, fr: '', erreurs: [] } : null;
+  }
+
   let busy = false;
   async function aiTurn(){
+    if(busy) return;
     busy = true; $('btnSend').disabled = true;
+    document.querySelectorAll('.hint,.err').forEach(e => e.remove());
     const typing = document.createElement('div');
-    typing.className = 'msg ai typing'; typing.textContent = '•••';
+    typing.className = 'msg ai typing';
+    typing.innerHTML = 'Le tuteur écrit <b>•••</b>';
     $('chat').appendChild(typing); scrollDown();
+    const slow = setTimeout(() => { typing.innerHTML = 'Ça prend un peu de temps <b>•••</b>'; }, 12000);
+    let h = null;
     try {
-      const raw = await generate({
+      const obj = await generate({
         systemInstruction: { parts: [{ text: systemPrompt() }] },
         contents: buildContents(),
-        generationConfig: { temperature: 0.8, responseMimeType: 'application/json', responseSchema: schema }
-      });
-      let obj;
-      try { obj = JSON.parse(raw); } catch(e){ obj = { reponse: raw, fr: '', erreurs: [] }; }
-      const lastMe = [...S.history].reverse().find(h => h.role === 'me');
-      if(lastMe && Array.isArray(obj.erreurs)) lastMe.errs = obj.erreurs.filter(Boolean);
-      const h = { role: 'ai', text: obj.reponse || '', fr: obj.fr || '', raw };
+        generationConfig: { temperature: 0.9, responseMimeType: 'application/json', responseSchema: schema }
+      }, parseReply);
+      const lastMe = [...S.history].reverse().find(x => x.role === 'me');
+      if(lastMe) lastMe.errs = (obj.erreurs || []).filter(Boolean);
+      h = { role: 'ai', text: obj.reponse, fr: obj.fr };
       S.history.push(h); save();
-      typing.remove();
       render();
-      if(S.autoVoice) speak(h.text);
     } catch(e){
       typing.remove();
-      showError(e.message);
+      showError(e.message || String(e));
     } finally {
+      clearTimeout(slow);
       busy = false; $('btnSend').disabled = false;
+    }
+    if(h){
+      if(S.oral) speak(h.text, () => startListening(true));
+      else if(S.autoVoice) speak(h.text);
     }
   }
 
@@ -329,7 +427,7 @@ FORMAT (JSON) :
     const t = $('input').value.trim();
     if(!t || busy) return;
     if(!S.key){ openSettings(); return; }
-    if(listening && rec) rec.stop();
+    stopListening();
     S.history.push({ role: 'me', text: t }); save();
     $('input').value = ''; autosize();
     render();
@@ -340,7 +438,8 @@ FORMAT (JSON) :
     if(!S.key){ openSettings(); return; }
     const mine = S.history.filter(h => h.role === 'me');
     if(!mine.length){ toast("Discute un peu d'abord 😉"); return; }
-    $('bilanBody').innerHTML = '<span class="typing">•••</span>';
+    stopListening(); if('speechSynthesis' in window) speechSynthesis.cancel();
+    $('bilanBody').innerHTML = '<span class="typing">Je prépare ton bilan <b>•••</b></span>';
     $('bilanDlg').showModal();
     const transcript = S.history.map(h => (h.role === 'me' ? 'MOI : ' : 'TOI : ') + h.text).join('\n');
     const notes = mine.flatMap(h => h.errs || []);
@@ -353,7 +452,7 @@ ${notes.length ? 'Notes prises pendant la conversation sur mes erreurs :\n- ' + 
 2) Ce que j'ai bien fait (1 ou 2 points).
 3) 3 à 5 mots ou tournures de la conversation à retenir (arabe vocalisé = français).
 4) Un conseil concret pour la prochaine fois.
-Mes messages peuvent venir d'une dictée vocale : ne compte pas l'absence de harakat ni les erreurs évidentes de transcription. Reste dans le programme du tome 1. Pas de titres markdown : juste des numéros, des tirets et **gras** si besoin.`;
+Mes messages viennent souvent d'une dictée vocale : ne compte pas l'absence de harakat ni les erreurs évidentes de transcription. Reste dans le programme du tome 1. Pas de titres markdown : juste des numéros, des tirets et **gras** si besoin.`;
     try {
       const out = await generate({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: { temperature: 0.4 } });
       S.bilan = out; save();
@@ -371,9 +470,12 @@ Mes messages peuvent venir d'une dictée vocale : ne compte pas l'absence de har
   /* ---------- Affichage ---------- */
   function render(){
     const chat = $('chat'); chat.innerHTML = '';
-    if(!S.history.length){
+    if(!S.history.length && !busy){
       const d = document.createElement('div'); d.className = 'hint';
-      d.textContent = S.key ? 'Le tuteur va te saluer…' : 'Ouvre les réglages ⚙︎ pour ajouter ta clé Gemini gratuite.';
+      if(S.key){
+        d.innerHTML = 'Prêt ? <button class="primary" style="border:0;border-radius:10px;padding:8px 14px;margin-inline-start:6px;font-weight:600">Commencer</button>';
+        d.querySelector('button').onclick = aiTurn;
+      } else d.textContent = 'Ouvre les réglages ⚙︎ pour ajouter ta clé Gemini gratuite.';
       chat.appendChild(d);
     }
     S.history.forEach(h => {
@@ -390,11 +492,13 @@ Mes messages peuvent venir d'une dictée vocale : ne compte pas l'absence de har
       chat.appendChild(d);
     });
     $('lvl').textContent = '· Médine T1 L' + S.lesson;
+    $('btnOral').classList.toggle('on', !!S.oral);
+    $('btnOral').textContent = S.oral ? '🗣️ Oral : ON' : '🗣️ Oral : OFF';
     scrollDown();
   }
   function showError(msg){
     const d = document.createElement('div'); d.className = 'err';
-    d.innerHTML = esc(msg) + ' <button class="ghost" style="border:0;border-radius:8px;padding:4px 10px;margin-inline-start:6px">Réessayer</button>';
+    d.innerHTML = '⚠️ ' + esc(msg) + ' <button class="ghost" style="border:0;border-radius:8px;padding:4px 10px;margin-inline-start:6px">Réessayer</button>';
     d.querySelector('button').onclick = () => { d.remove(); aiTurn(); };
     $('chat').appendChild(d); scrollDown();
   }
@@ -408,24 +512,34 @@ Mes messages peuvent venir d'une dictée vocale : ne compte pas l'absence de har
     $('fVoice').checked = S.autoVoice; $('fRate').value = S.rate; $('fAutoSend').checked = S.autoSend;
     $('fModel').value = S.model || 'auto';
     $('keyHelp').style.display = S.key ? 'none' : 'block';
+    $('diag').textContent = S.lastModel ? 'Dernier modèle utilisé : ' + S.lastModel : '';
     $('settings').showModal();
   }
   $('btnSettings').onclick = openSettings;
   $('sCancel').onclick = () => $('settings').close();
   $('sSave').onclick = () => {
-    const newKey = $('fKey').value.trim();
+    const newKey = $('fKey').value.replace(/\s+/g, '');
     if(newKey !== S.key) modelList = null;
     S.key = newKey; S.lesson = +$('fLesson').value; S.extra = $('fExtra').value;
     S.autoVoice = $('fVoice').checked; S.rate = +$('fRate').value; S.autoSend = $('fAutoSend').checked;
-    const m = $('fModel').value.trim(); S.model = m || 'auto'; if(S.model !== 'auto') modelList = null;
+    const m = $('fModel').value.trim(); S.model = m || 'auto'; modelList = null;
     save(); $('settings').close(); render();
     if(S.key && !S.history.length) aiTurn();
   };
 
+  $('btnOral').onclick = () => {
+    S.oral = !S.oral; save(); render();
+    if(!S.oral) stopListening();
+    else if(!busy){
+      const last = S.history[S.history.length - 1];
+      if(last && last.role === 'ai') startListening(true);
+    }
+  };
   $('btnBilan').onclick = bilan;
   $('bClose').onclick = () => $('bilanDlg').close();
   $('btnNew').onclick = () => {
     if(S.history.some(h => h.role === 'me') && !confirm('Nouvelle conversation ? (fais le bilan avant si tu veux tes corrections)')) return;
+    stopListening(); if('speechSynthesis' in window) speechSynthesis.cancel();
     S.history = []; S.bilan = ''; save(); render();
     if(S.key) aiTurn();
   };
@@ -435,7 +549,6 @@ Mes messages peuvent venir d'une dictée vocale : ne compte pas l'absence de har
 
   render();
   if(!S.key) openSettings();
-  else if(!S.history.length) aiTurn();
 })();
 </script>
 </body>
