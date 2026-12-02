@@ -1,0 +1,442 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f6e56">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<title>Parler arabe – Rihal</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Amiri:wght@400;700&family=Figtree:wght@400;600&display=swap" rel="stylesheet">
+<style>
+  @font-face{font-family:"Rihal Quran";src:url(fonts/AmiriQuran.woff) format("woff");font-display:swap}
+  :root{
+    --bg:#eef3f0; --card:#ffffff; --ink:#15241f; --muted:#5f726b; --line:#d9e3de;
+    --green:#0f6e56; --green2:#17a37f; --me:#dcefe7; --soft:#e6eeea; --field:#ffffff; --warn:#c0392b;
+    --ar:"Amiri","Rihal Quran","Amiri Quran","Scheherazade New",serif;
+    --ui:"Figtree",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  }
+  @media (prefers-color-scheme: dark){:root{
+    --bg:#0d1512; --card:#15201c; --ink:#e4ede9; --muted:#93a8a0; --line:#26362f;
+    --green:#3fc79f; --green2:#5fe0ba; --me:#163a2f; --soft:#1c2a25; --field:#121c18; --warn:#ff8a7a; color-scheme:dark}
+    header{color:#0d1512!important} header a{color:#0d1512!important} #btnSend,.primary,#bar #btnBilan{color:#0d1512!important}}
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font-family:var(--ui)}
+  body{display:flex;flex-direction:column;height:100dvh}
+  header{display:flex;align-items:center;gap:12px;padding:12px 16px;background:var(--green);color:#fff;
+         padding-top:max(12px,env(safe-area-inset-top))}
+  header a{color:#fff;text-decoration:none;font-size:15px;opacity:.9}
+  header h1{flex:1;margin:0;font-size:18px;font-weight:600}
+  header .lvl{font-size:13px;opacity:.85}
+  .icon{background:none;border:0;color:inherit;font-size:22px;cursor:pointer;padding:4px 6px}
+  #chat{flex:1;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:12px}
+  .msg{max-width:min(85%,640px);padding:10px 14px;border-radius:16px;line-height:1.5;word-wrap:break-word}
+  .ai{align-self:flex-start;background:var(--card);border:1px solid var(--line);border-top-left-radius:4px}
+  .me{align-self:flex-end;background:var(--me);border-top-right-radius:4px}
+  .ar{font-family:var(--ar);font-size:27px;line-height:1.9;direction:rtl;text-align:right}
+  .me .ar{font-size:23px}
+  .tools{display:flex;gap:8px;margin-top:4px;justify-content:flex-start}
+  .tools button{border:1px solid var(--line);background:var(--field);border-radius:999px;padding:3px 10px;font-size:13px;color:var(--muted);cursor:pointer}
+  .fr{display:none;margin-top:6px;font-size:14px;color:var(--muted);font-style:italic}
+  .fr.show{display:block}
+  .typing{color:var(--muted);font-size:22px;letter-spacing:3px}
+  .err{align-self:center;color:var(--warn);font-size:14px;text-align:center;max-width:90%}
+  .hint{align-self:center;color:var(--muted);font-size:13px;text-align:center;max-width:90%}
+  #composer{display:flex;gap:8px;align-items:flex-end;padding:10px 12px;background:var(--card);border-top:1px solid var(--line)}
+  #input{flex:1;resize:none;border:1px solid var(--line);border-radius:14px;padding:8px 12px;font-family:var(--ar);font-size:22px;
+         line-height:1.6;max-height:140px;background:var(--field);color:var(--ink);direction:rtl}
+  #input:focus{outline:2px solid var(--green2);outline-offset:0}
+  .round{width:48px;height:48px;border-radius:50%;border:0;font-size:22px;cursor:pointer;flex:none;display:grid;place-items:center}
+  #btnMic{background:var(--soft);color:var(--green)}
+  #btnMic.on{background:var(--warn);color:#fff;animation:pulse 1.2s infinite}
+  #btnSend{background:var(--green);color:#fff}
+  #btnSend:disabled{opacity:.4}
+  @keyframes pulse{50%{transform:scale(1.08)}}
+  #bar{display:flex;gap:8px;padding:0 12px 10px;background:var(--card);padding-bottom:max(10px,env(safe-area-inset-bottom))}
+  #bar button{flex:1;border:1px solid var(--green);background:var(--card);color:var(--green);border-radius:12px;padding:10px;font-size:15px;font-weight:600;cursor:pointer}
+  #bar #btnBilan{background:var(--green);color:#fff}
+  dialog{border:0;border-radius:18px;padding:0;width:min(560px,94vw);max-height:90dvh;background:var(--card);color:var(--ink)}
+  dialog::backdrop{background:rgba(0,0,0,.45)}
+  .dlg{padding:18px 20px;display:flex;flex-direction:column;gap:12px;overflow-y:auto;max-height:90dvh}
+  .dlg h2{margin:0;font-size:19px}
+  .dlg label{font-size:14px;font-weight:600;display:flex;flex-direction:column;gap:5px}
+  .dlg input[type=text],.dlg input[type=password],.dlg select,.dlg textarea{font:inherit;font-weight:400;font-size:15px;padding:9px 10px;border:1px solid var(--line);border-radius:10px;background:var(--field);color:var(--ink)}
+  .dlg .row{flex-direction:row;align-items:center;gap:10px;font-weight:400}
+  .dlg small,.dlg p{font-size:13px;color:var(--muted);margin:0;font-weight:400;line-height:1.45}
+  .dlg ol{margin:0;padding-left:20px;font-size:14px;line-height:1.6}
+  .dlg a{color:var(--green2)}
+  .btns{display:flex;gap:8px;justify-content:flex-end;margin-top:4px}
+  .btns button{border:0;border-radius:10px;padding:10px 16px;font-size:15px;font-weight:600;cursor:pointer}
+  .primary{background:var(--green);color:#fff}
+  .ghost{background:var(--soft);color:var(--ink)}
+  #bilanBody{font-size:15.5px;line-height:1.6;white-space:pre-wrap}
+  #bilanBody .arb{font-family:var(--ar);font-size:21px;unicode-bidi:isolate}
+  #toast{position:fixed;left:50%;bottom:140px;transform:translateX(-50%);background:#222;color:#fff;padding:8px 14px;border-radius:10px;font-size:14px;opacity:0;transition:.25s;pointer-events:none;max-width:90vw;text-align:center}
+  #toast.show{opacity:.92}
+</style>
+</head>
+<body>
+
+<header>
+  <a href="./">← Rihal</a>
+  <h1>Parler arabe <span class="lvl" id="lvl"></span></h1>
+  <button class="icon" id="btnSettings" aria-label="Réglages">⚙︎</button>
+</header>
+
+<main id="chat"></main>
+
+<div id="composer">
+  <button class="round" id="btnMic" aria-label="Parler">🎤</button>
+  <textarea id="input" rows="1" placeholder="اُكْتُبْ هُنَا…"></textarea>
+  <button class="round" id="btnSend" aria-label="Envoyer">➤</button>
+</div>
+<div id="bar">
+  <button id="btnBilan">Bilan / corrections</button>
+  <button id="btnNew">Nouvelle conversation</button>
+</div>
+
+<dialog id="settings">
+  <div class="dlg">
+    <h2>Réglages</h2>
+    <div id="keyHelp">
+      <p style="margin-bottom:6px">Pour que l'IA te parle, il faut une clé Gemini (gratuite, compte Google) :</p>
+      <ol>
+        <li>Va sur <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a></li>
+        <li>« Create API key » → copie la clé</li>
+        <li>Colle-la ici. Elle reste sur ta tablette, jamais sur GitHub.</li>
+      </ol>
+    </div>
+    <label>Clé API Gemini
+      <input type="password" id="fKey" autocomplete="off" placeholder="AIza…">
+    </label>
+    <label>Médine tome 1 : j'ai vu jusqu'à la leçon
+      <select id="fLesson"></select>
+    </label>
+    <label>Mots / thèmes récents à travailler (optionnel)
+      <textarea id="fExtra" rows="2" placeholder="ex : la famille, les couleurs, هذه / تلك…"></textarea>
+    </label>
+    <label class="row"><input type="checkbox" id="fVoice"> Lire les réponses à voix haute automatiquement</label>
+    <label>Vitesse de la voix <input type="range" id="fRate" min="0.5" max="1.2" step="0.05"></label>
+    <label class="row"><input type="checkbox" id="fAutoSend"> Envoyer direct après la dictée (sinon tu relis avant)</label>
+    <label>Modèle
+      <input type="text" id="fModel" placeholder="auto">
+      <small>Laisse « auto » : l'appli prend le meilleur modèle gratuit et passe au suivant si le quota du jour est épuisé.</small>
+    </label>
+    <div class="btns">
+      <button class="ghost" id="sCancel">Annuler</button>
+      <button class="primary" id="sSave">Enregistrer</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="bilanDlg">
+  <div class="dlg">
+    <h2>Bilan de la conversation</h2>
+    <div id="bilanBody"></div>
+    <div class="btns">
+      <button class="primary" id="bClose">Fermer</button>
+    </div>
+  </div>
+</dialog>
+
+<div id="toast"></div>
+
+<script>
+(() => {
+  const LS = 'rihal_parler_arabe_v1';
+  const API = 'https://generativelanguage.googleapis.com/v1beta';
+  const $ = id => document.getElementById(id);
+
+  const S = Object.assign({
+    key: '', lesson: 12, extra: '', model: 'auto',
+    autoVoice: true, rate: 0.85, autoSend: false,
+    history: [], bilan: ''
+  }, load());
+
+  function load(){ try { return JSON.parse(localStorage.getItem(LS)) || {}; } catch(e){ return {}; } }
+  function save(){ try { localStorage.setItem(LS, JSON.stringify(S)); } catch(e){} }
+
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  function toast(t){ const el=$('toast'); el.textContent=t; el.classList.add('show'); clearTimeout(toast._t); toast._t=setTimeout(()=>el.classList.remove('show'),3200); }
+
+  /* ---------- Voix (lecture) ---------- */
+  let arVoice = null;
+  function pickVoice(){
+    if(!('speechSynthesis' in window)) return;
+    const v = speechSynthesis.getVoices();
+    arVoice = v.find(x => /^ar[-_]SA/i.test(x.lang)) || v.find(x => /^ar/i.test(x.lang)) || null;
+  }
+  if('speechSynthesis' in window){ pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
+  function speak(text){
+    if(!('speechSynthesis' in window)){ toast("Pas de synthèse vocale sur ce navigateur"); return; }
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = arVoice ? arVoice.lang : 'ar-SA';
+    if(arVoice) u.voice = arVoice;
+    u.rate = S.rate;
+    speechSynthesis.speak(u);
+  }
+
+  /* ---------- Micro (dictée) ---------- */
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  let rec = null, listening = false;
+  $('btnMic').onclick = () => {
+    if(!SR){ toast("Dictée non dispo : utilise Chrome sur la tablette"); return; }
+    if(listening){ rec.stop(); return; }
+    if('speechSynthesis' in window) speechSynthesis.cancel();
+    rec = new SR();
+    rec.lang = 'ar-SA';
+    rec.interimResults = true;
+    rec.continuous = false;
+    const base = $('input').value.trim() ? $('input').value.trim() + ' ' : '';
+    let finalText = '';
+    rec.onresult = e => {
+      let t = '';
+      for(const r of e.results) t += r[0].transcript;
+      finalText = t;
+      $('input').value = base + t;
+      autosize();
+    };
+    rec.onerror = e => { if(e.error !== 'no-speech' && e.error !== 'aborted') toast('Micro : ' + e.error); };
+    rec.onend = () => {
+      listening = false; $('btnMic').classList.remove('on');
+      if(S.autoSend && finalText.trim()) send();
+    };
+    rec.start(); listening = true; $('btnMic').classList.add('on');
+  };
+
+  /* ---------- Gemini ---------- */
+  let modelList = null;
+  async function apiError(r){
+    let msg = 'Erreur ' + r.status;
+    try { const j = await r.json(); if(j.error && j.error.message) msg = j.error.message; } catch(e){}
+    const err = new Error(msg); err.status = r.status; return err;
+  }
+  async function listModels(){
+    if(modelList) return modelList;
+    const r = await fetch(API + '/models?pageSize=1000', { headers: { 'x-goog-api-key': S.key } });
+    if(!r.ok) throw await apiError(r);
+    const j = await r.json();
+    const names = (j.models || [])
+      .filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
+      .map(m => m.name.replace(/^models\//, ''));
+    const bad = /(image|tts|audio|live|embed|vision|thinking|exp|learnlm|robotics|computer|native|8b)/i;
+    const ver = n => parseFloat((n.match(/^gemini-(\d+(?:\.\d+)?)/) || [0,0])[1]);
+    const flash = names.filter(n => /^gemini-\d+(\.\d+)?-flash/.test(n) && !bad.test(n));
+    const score = n => ver(n) * 10 - (/lite/.test(n) ? 100 : 0) - (/preview/.test(n) ? 1 : 0) - (/-\d{3}$|-\d{2}-\d{4}$/.test(n) ? 0.5 : 0);
+    flash.sort((a, b) => score(b) - score(a));
+    ['gemini-flash-latest', 'gemini-flash-lite-latest'].forEach(n => { if(names.includes(n)) flash.push(n); });
+    modelList = flash.length ? flash : ['gemini-2.5-flash', 'gemini-2.5-flash-lite'];
+    return modelList;
+  }
+  async function generate(body){
+    const list = (S.model && S.model !== 'auto') ? [S.model] : await listModels();
+    let lastErr = new Error('Aucun modèle disponible');
+    for(const m of list){
+      let r;
+      try {
+        r = await fetch(`${API}/models/${m}:generateContent`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': S.key },
+          body: JSON.stringify(body)
+        });
+      } catch(e){ throw new Error("Pas de connexion internet ?"); }
+      if(r.ok){
+        const j = await r.json();
+        const parts = (j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || [];
+        const text = parts.filter(p => !p.thought).map(p => p.text || '').join('');
+        if(text) return text;
+        lastErr = new Error('Réponse vide'); continue;
+      }
+      lastErr = await apiError(r);
+      if((r.status === 400 || r.status === 403) && /api.?key|permission|unauthenticated/i.test(lastErr.message)){
+        lastErr.message = "Clé API refusée. Vérifie-la dans les réglages ⚙︎"; throw lastErr;
+      }
+      // 429 (quota), 404, 5xx… → on essaie le modèle suivant
+    }
+    if(lastErr.status === 429) lastErr.message = "Quota gratuit du jour épuisé sur tous les modèles. Réessaie demain (ça se recharge chaque jour).";
+    throw lastErr;
+  }
+
+  function systemPrompt(){
+    return `Tu es un partenaire de conversation en arabe pour Yt, un étudiant francophone qui apprend l'arabe avec la méthode de Médine (Durûs al-lugha al-ʿarabiyya, Dr V. Abdur Rahim), tome 1. Il a étudié les leçons 1 à ${S.lesson} du tome 1.${S.extra.trim() ? ' Thèmes / mots qu\'il veut travailler en ce moment : ' + S.extra.trim() + '.' : ''}
+
+RÈGLES :
+- Tu parles UNIQUEMENT en arabe standard (fusha), entièrement vocalisé : harakat sur chaque mot.
+- Utilise seulement le vocabulaire et la grammaire vus dans le tome 1 jusqu'à la leçon ${S.lesson}. Si un mot plus avancé est vraiment nécessaire, garde-le très simple.
+- Réponses très courtes : 1 à 3 phrases simples. Une vraie conversation : réagis à ce qu'il dit, puis pose en général UNE question simple pour relancer. Varie les sujets du quotidien (la fac, la famille, la maison, la mosquée, les objets, les lieux, les gens…), dans l'esprit des dialogues du livre.
+- Ne le corrige PAS pendant la conversation et ne fais pas de remarques en français. Si une erreur empêche de comprendre, reprends simplement sa phrase de façon correcte au début de ta réponse (naturellement, comme dans une vraie discussion) puis continue.
+- S'il te pose une question (en arabe ou en français), réponds-y en arabe simple. S'il demande le sens d'un mot, explique-le en arabe très simple (et la traduction ira dans "fr").
+- Ses messages peuvent venir d'une dictée vocale : n'utilise pas l'absence de harakat ni les erreurs évidentes de transcription comme des fautes.
+
+FORMAT (JSON) :
+- "reponse" : ta réponse en arabe vocalisé.
+- "fr" : la traduction française de ta réponse.
+- "erreurs" : liste des erreurs de SON DERNIER message uniquement (en français, court : « ce qu'il a dit » → « forme correcte » + la règle en quelques mots). Liste vide s'il n'y a pas d'erreur ou si c'est le début.`;
+  }
+
+  function buildContents(){
+    const c = [{ role: 'user', parts: [{ text: '(Début de la conversation : salue-moi et pose-moi une première question simple.)' }] }];
+    for(const h of S.history){
+      if(h.role === 'ai') c.push({ role: 'model', parts: [{ text: h.raw || JSON.stringify({ reponse: h.text, fr: h.fr, erreurs: [] }) }] });
+      else c.push({ role: 'user', parts: [{ text: h.text }] });
+    }
+    return c;
+  }
+
+  const schema = {
+    type: 'OBJECT',
+    properties: {
+      reponse: { type: 'STRING' },
+      fr: { type: 'STRING' },
+      erreurs: { type: 'ARRAY', items: { type: 'STRING' } }
+    },
+    required: ['reponse', 'fr', 'erreurs']
+  };
+
+  let busy = false;
+  async function aiTurn(){
+    busy = true; $('btnSend').disabled = true;
+    const typing = document.createElement('div');
+    typing.className = 'msg ai typing'; typing.textContent = '•••';
+    $('chat').appendChild(typing); scrollDown();
+    try {
+      const raw = await generate({
+        systemInstruction: { parts: [{ text: systemPrompt() }] },
+        contents: buildContents(),
+        generationConfig: { temperature: 0.8, responseMimeType: 'application/json', responseSchema: schema }
+      });
+      let obj;
+      try { obj = JSON.parse(raw); } catch(e){ obj = { reponse: raw, fr: '', erreurs: [] }; }
+      const lastMe = [...S.history].reverse().find(h => h.role === 'me');
+      if(lastMe && Array.isArray(obj.erreurs)) lastMe.errs = obj.erreurs.filter(Boolean);
+      const h = { role: 'ai', text: obj.reponse || '', fr: obj.fr || '', raw };
+      S.history.push(h); save();
+      typing.remove();
+      render();
+      if(S.autoVoice) speak(h.text);
+    } catch(e){
+      typing.remove();
+      showError(e.message);
+    } finally {
+      busy = false; $('btnSend').disabled = false;
+    }
+  }
+
+  async function send(){
+    const t = $('input').value.trim();
+    if(!t || busy) return;
+    if(!S.key){ openSettings(); return; }
+    if(listening && rec) rec.stop();
+    S.history.push({ role: 'me', text: t }); save();
+    $('input').value = ''; autosize();
+    render();
+    await aiTurn();
+  }
+
+  async function bilan(){
+    if(!S.key){ openSettings(); return; }
+    const mine = S.history.filter(h => h.role === 'me');
+    if(!mine.length){ toast("Discute un peu d'abord 😉"); return; }
+    $('bilanBody').innerHTML = '<span class="typing">•••</span>';
+    $('bilanDlg').showModal();
+    const transcript = S.history.map(h => (h.role === 'me' ? 'MOI : ' : 'TOI : ') + h.text).join('\n');
+    const notes = mine.flatMap(h => h.errs || []);
+    const prompt = `Voici notre conversation en arabe. Je suis l'apprenant (méthode de Médine, tome 1, leçons 1 à ${S.lesson}).
+
+${transcript}
+
+${notes.length ? 'Notes prises pendant la conversation sur mes erreurs :\n- ' + notes.join('\n- ') + '\n\n' : ''}Fais-moi le bilan en français, court, simple, ton oral et sympa (tutoiement) :
+1) Mes erreurs : pour chacune, ce que j'ai dit → la bonne forme en arabe vocalisé, + la règle en une phrase (avec la leçon de Médine concernée si tu la connais). Regroupe les erreurs du même type. S'il n'y en a pas, dis-le.
+2) Ce que j'ai bien fait (1 ou 2 points).
+3) 3 à 5 mots ou tournures de la conversation à retenir (arabe vocalisé = français).
+4) Un conseil concret pour la prochaine fois.
+Mes messages peuvent venir d'une dictée vocale : ne compte pas l'absence de harakat ni les erreurs évidentes de transcription. Reste dans le programme du tome 1. Pas de titres markdown : juste des numéros, des tirets et **gras** si besoin.`;
+    try {
+      const out = await generate({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: { temperature: 0.4 } });
+      S.bilan = out; save();
+      $('bilanBody').innerHTML = formatBilan(out);
+    } catch(e){
+      $('bilanBody').innerHTML = '<span style="color:var(--warn)">' + esc(e.message) + '</span>';
+    }
+  }
+  function formatBilan(t){
+    let h = esc(t).replace(/^#+\s*/gm, '').replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
+    h = h.replace(/([؀-ۿً-ٰٟ][؀-ۿً-ٰٟ\s،؟]*[؀-ۿً-ٰٟ])/g, '<span class="arb" dir="rtl">$1</span>');
+    return h;
+  }
+
+  /* ---------- Affichage ---------- */
+  function render(){
+    const chat = $('chat'); chat.innerHTML = '';
+    if(!S.history.length){
+      const d = document.createElement('div'); d.className = 'hint';
+      d.textContent = S.key ? 'Le tuteur va te saluer…' : 'Ouvre les réglages ⚙︎ pour ajouter ta clé Gemini gratuite.';
+      chat.appendChild(d);
+    }
+    S.history.forEach(h => {
+      const d = document.createElement('div');
+      d.className = 'msg ' + (h.role === 'ai' ? 'ai' : 'me');
+      d.innerHTML = `<div class="ar" dir="rtl">${esc(h.text)}</div>`;
+      if(h.role === 'ai'){
+        const tools = document.createElement('div'); tools.className = 'tools';
+        const bSpeak = document.createElement('button'); bSpeak.textContent = '🔊 Écouter'; bSpeak.onclick = () => speak(h.text);
+        const fr = document.createElement('div'); fr.className = 'fr'; fr.textContent = h.fr || '(pas de traduction)';
+        const bFr = document.createElement('button'); bFr.textContent = 'FR'; bFr.onclick = () => fr.classList.toggle('show');
+        tools.append(bSpeak, bFr); d.append(tools, fr);
+      }
+      chat.appendChild(d);
+    });
+    $('lvl').textContent = '· Médine T1 L' + S.lesson;
+    scrollDown();
+  }
+  function showError(msg){
+    const d = document.createElement('div'); d.className = 'err';
+    d.innerHTML = esc(msg) + ' <button class="ghost" style="border:0;border-radius:8px;padding:4px 10px;margin-inline-start:6px">Réessayer</button>';
+    d.querySelector('button').onclick = () => { d.remove(); aiTurn(); };
+    $('chat').appendChild(d); scrollDown();
+  }
+  function scrollDown(){ const c = $('chat'); c.scrollTop = c.scrollHeight; }
+  function autosize(){ const i = $('input'); i.style.height = 'auto'; i.style.height = Math.min(i.scrollHeight, 140) + 'px'; }
+
+  /* ---------- Réglages ---------- */
+  for(let i = 1; i <= 23; i++){ const o = document.createElement('option'); o.value = i; o.textContent = 'Leçon ' + i; $('fLesson').appendChild(o); }
+  function openSettings(){
+    $('fKey').value = S.key; $('fLesson').value = S.lesson; $('fExtra').value = S.extra;
+    $('fVoice').checked = S.autoVoice; $('fRate').value = S.rate; $('fAutoSend').checked = S.autoSend;
+    $('fModel').value = S.model || 'auto';
+    $('keyHelp').style.display = S.key ? 'none' : 'block';
+    $('settings').showModal();
+  }
+  $('btnSettings').onclick = openSettings;
+  $('sCancel').onclick = () => $('settings').close();
+  $('sSave').onclick = () => {
+    const newKey = $('fKey').value.trim();
+    if(newKey !== S.key) modelList = null;
+    S.key = newKey; S.lesson = +$('fLesson').value; S.extra = $('fExtra').value;
+    S.autoVoice = $('fVoice').checked; S.rate = +$('fRate').value; S.autoSend = $('fAutoSend').checked;
+    const m = $('fModel').value.trim(); S.model = m || 'auto'; if(S.model !== 'auto') modelList = null;
+    save(); $('settings').close(); render();
+    if(S.key && !S.history.length) aiTurn();
+  };
+
+  $('btnBilan').onclick = bilan;
+  $('bClose').onclick = () => $('bilanDlg').close();
+  $('btnNew').onclick = () => {
+    if(S.history.some(h => h.role === 'me') && !confirm('Nouvelle conversation ? (fais le bilan avant si tu veux tes corrections)')) return;
+    S.history = []; S.bilan = ''; save(); render();
+    if(S.key) aiTurn();
+  };
+  $('btnSend').onclick = send;
+  $('input').addEventListener('input', autosize);
+  $('input').addEventListener('keydown', e => { if(e.key === 'Enter' && !e.shiftKey){ e.preventDefault(); send(); } });
+
+  render();
+  if(!S.key) openSettings();
+  else if(!S.history.length) aiTurn();
+})();
+</script>
+</body>
+</html>
