@@ -291,8 +291,11 @@ function alignUnits(h, e) {
   }
   return ops.reverse();
 }
-// lp : probabilités du modèle (T×NV) ; units : verseUnits(...) ; renvoie les écarts sûrs, mot par mot
-export function diagnose(lp, T, units, { margin = 2.3 } = {}) {
+// lp : probabilités du modèle (T×NV) ; units : verseUnits(...) ; renvoie les écarts sûrs, mot par mot.
+// Comme Tarteel : on ne signale qu'avec des preuves nettes. Une voyelle ou une lettre changée doit être entendue avec
+// une nette avance sur la bonne (même un peu avant ou après, à ±80 ms), et entourée de lettres bien reconnues
+// (« ancres ») ; un mot oublié ne compte que si rien n'en a été entendu et que ses voisins sont nets.
+export function diagnose(lp, T, units, { margin = 2.3, letterMargin = 3.2 } = {}) {
   const { ids: heard, frames } = greedy(lp, T), exp = units.ids, ops = alignUnits(heard, exp);
   const out = [];
   const conf = (f, a, b) => lp[f * NV + a] - lp[f * NV + b];
@@ -311,9 +314,14 @@ export function diagnose(lp, T, units, { margin = 2.3 } = {}) {
       const h = heard[hi], e = exp[ej];
       if (h === e || GMAP[h] === GMAP[e]) continue; // identique, ou seulement la durée (jugée ailleurs)
       if (ej >= exp.length - 2 && stemOf(TOKENS[h]) === stemOf(TOKENS[e])) continue; // fin de verset : à l'arrêt, la dernière voyelle tombe (waqf)
-      const c = conf(frames[hi], h, e);
-      if (c < margin) continue; // le modèle hésite : on ne dit rien plutôt que de se tromper
+      const f = frames[hi];
+      let be = -Infinity; for (let q = Math.max(0, f - 2); q <= Math.min(T - 1, f + 2); q++) be = Math.max(be, lp[q * NV + e]);
+      const c = lp[f * NV + h] - be;
       const th = TOKENS[h], te = TOKENS[e], vowel = stemOf(th) === stemOf(te);
+      if (c < (vowel ? margin : letterMargin)) continue; // le modèle hésite : on ne dit rien plutôt que de se tromper
+      // ancres : la lettre d'avant et celle d'après doivent être bien reconnues (sinon l'alignement lui-même est douteux)
+      const before = same(ops[k - 1] || [-1, -1]), after = same(ops[k + 1] || [-1, -1]);
+      if (vowel ? !(before && after) : !(before || after)) continue;
       out.push({ w: units.word[ej], kind: vowel ? "voyelle" : "lettre", heard: th, expected: te, letter: stemOf(te).slice(-1), from: vowelOf(te), to: vowelOf(th), sure: +c.toFixed(1), u: ej });
     } else if (ej >= 0) {
       out.push({ w: units.word[ej], kind: "oubli", expected: TOKENS[exp[ej]], u: ej, weak: true });
@@ -324,12 +332,18 @@ export function diagnose(lp, T, units, { margin = 2.3 } = {}) {
   // par mot : beaucoup d'écarts -> c'est sans doute un autre mot
   const byWord = new Map();
   for (const it of out) { if (!byWord.has(it.w)) byWord.set(it.w, []); byWord.get(it.w).push(it); }
+  // mots bien entendus (aucun écart) : ils servent d'ancres aux mots voisins
+  const heardIn = new Map(), clean = w => !byWord.has(w) && (heardIn.get(w) || 0) > 0;
+  for (const [hi, ej] of ops) if (hi >= 0 && ej >= 0) heardIn.set(units.word[ej], (heardIn.get(units.word[ej]) || 0) + 1);
   const words = [];
   for (const [w, list] of byWord) {
     const n = units.word.filter(x => x === w).length, strong = list.filter(x => !x.weak).length, weak = list.length - strong;
     const span = [];
-    for (const [hi, ej] of ops) if (hi >= 0 && ((ej >= 0 && units.word[ej] === w) || (ej < 0 && false))) span.push(heard[hi]);
-    const changed = strong >= 2 || (strong + weak) / Math.max(1, n) >= 0.5;
+    for (const [hi, ej] of ops) if (hi >= 0 && ej >= 0 && units.word[ej] === w) span.push(heard[hi]);
+    const omitted = strong === 0 && list.every(x => x.kind === "oubli");
+    // mot oublié : rien entendu du mot, et les mots voisins nets ; sinon ce n'est qu'une syllabe mal captée
+    if (omitted && !((heardIn.get(w) || 0) === 0 && n >= 2 && clean(w - 1) && clean(w + 1))) continue;
+    const changed = strong >= 2 || (strong >= 1 && (strong + weak) / Math.max(1, n) >= 0.5) || omitted;
     words.push({ w, items: list.filter(x => !x.weak || changed), changed, heardUnits: span.map(v => TOKENS[v]).join("") });
   }
   return { heard: heard.map(v => TOKENS[v]).join(""), words: words.filter(x => x.items.length), units: heard.length };

@@ -3,7 +3,8 @@
 // (studio, téléphone, débutants) — licence NPL-1.2, voir models/NOTICE.txt.
 // Moteur de recherche et de suivi mot à mot : @tilawa/core (licence MIT), compilé dans tilawa/.
 import { createZipformerSession } from "./tilawa/recitation/session.js";
-import * as VX from "./voix.js?v=13";
+import * as VX from "./voix.js?v=14";
+import * as DUR from "./duree.js?v=14";
 
 const ORT_CDN = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.24.2/dist/";
 const MODEL = "models/zipformer_a0w_ep1_a05.int8.onnx", CORPUS = "models/zipformer_quran.json";
@@ -24,6 +25,25 @@ function ringPush(lp, T) {
   if (!T) return; if (!RING.lp) RING.lp = new Float32Array(RING.cap * 251);
   for (let t = 0; t < T; t++) { const k = RING.n % RING.cap; RING.lp.set(lp.subarray(t * 251, (t + 1) * 251), k * 251); RING.g[k] = RING.t0 + RING.idx * FRAME; RING.idx++; RING.n++; }
 }
+// énergie du son par pas de 10 ms (indice global d'échantillon / 160), ≈ 90 s : repère les vrais silences (souffle, arrêt)
+const EN = { cap: 9000, p: new Float32Array(9000), h: -1, acc: 0, n: 0 };
+function enFeed(x, g0) {
+  for (let i = 0; i < x.length; i++) {
+    const h = Math.floor((g0 + i) / 160);
+    if (h !== EN.h) {
+      if (EN.h >= 0 && EN.n) EN.p[EN.h % EN.cap] = EN.acc / EN.n;
+      for (let q = Math.max(EN.h + 1, h - EN.cap); q < h; q++) if (q >= 0) EN.p[q % EN.cap] = NaN; // son sauté : inconnu
+      EN.h = h; EN.acc = 0; EN.n = 0;
+    }
+    EN.acc += x[i] * x[i]; EN.n++;
+  }
+}
+function enAt(g) { // niveau (dB) des 40 ms qui commencent à l'échantillon g
+  const h0 = Math.floor(g / 160); let s = 0, n = 0;
+  for (let h = h0; h < h0 + 4; h++) if (h >= 0 && h < EN.h && EN.h - h < EN.cap) { const v = EN.p[h % EN.cap]; if (v === v) { s += v; n++; } }
+  return n ? 10 * Math.log10(s / n + 1e-10) : NaN;
+}
+const RATE = DUR.newRate(); // ton rythme (syllabe courte, madd naturel), appris en continu pendant que tu récites
 let VCUR = null; // verset en cours : { s, a, ga }
 let perfAudio = 0, perfMs = 0;
 let fed = 0, base = 0, evs = [], lastSent = "", aySent = "", hint = null, searchHeard = 0;
@@ -82,6 +102,7 @@ function begin() {
   if (!sess) return;
   sess.reset();
   if (hint) sess.engine.setHint(hint);
+  EN.h = -1; EN.acc = 0; EN.n = 0;
   q = []; qn = 0; fed = 0; base = 0; on = true; lastSent = ""; aySent = ""; searchHeard = 0; VCUR = null; RING.n = 0; RING.t0 = 0; RING.idx = 0;
 }
 
@@ -115,6 +136,7 @@ async function pump() {
       const n = Math.min(qn, 32000), x = new Float32Array(n);
       let o = 0;
       while (o < n) { const a = q[0], k = Math.min(a.length, n - o); x.set(a.subarray(0, k), o); o += k; if (k === a.length) q.shift(); else q[0] = a.subarray(k); }
+      enFeed(x, fed);
       qn -= n; fed += n; // compté tout de suite : le son qui arrive pendant le calcul suit sans trou
       evs = [];
       const t0 = performance.now();
@@ -127,8 +149,16 @@ async function pump() {
   busy = false;
 }
 
+let relockTo = null; // l'écran a reconnu un verset identique plus proche : on y recale le suivi (entre deux calculs)
 function after() {
   const eng = sess.engine;
+  if (relockTo && eng.state === "tracking" && eng.tracker) {
+    const r = relockTo; relockTo = null;
+    try {
+      const n = ayahWords(r.s, r.a).length;
+      if (n && eng.corpus.wordAyah[eng.tracker.cursorWordIndex] !== r.a) { eng.track(r.s, r.a, Math.max(0, Math.min(n - 1, r.w))); lastSent = ""; hint = { surah: r.s, ayah: r.a }; eng.setHint(hint); if (DBG) console.log("RECO recalé (verset identique)", r.s + ":" + r.a); }
+    } catch (err) { if (DBG) console.log("RECO relock", err); }
+  }
   for (const ev of evs) {
     const d = ev.data || {};
     if (ev.event === "idle" || ev.event === "completed") { base = fed; lastSent = ""; } // le décodeur repart de zéro
@@ -155,6 +185,12 @@ function after() {
   if (ak !== aySent) { p.aw = ayahWords(p.s, p.a); aySent = ak; }
   // fin d'un verset = dernier son entendu DANS ce verset (pas le début du suivant : le suivi peut sauter en avance)
   if (!VCUR || VCUR.s !== p.s || VCUR.a !== p.a) { if (VCUR) diagVerse(VCUR, VCUR.gl); VCUR = { s: p.s, a: p.a, ga: p.ga, gl: p.g }; }
+  // versets qui se répètent (فَبِأَيِّ آلَاءِ رَبِّكُمَا…) : si le suivi doit chercher à nouveau, il prend l'occurrence
+  // la plus proche de l'endroit où tu en es (le verset en cours, ou le suivant si tu es à la fin)
+  if (!p.lost) {
+    const nw = ayahWords(p.s, p.a).length, nextA = p.w >= nw - 2 && p.a < (raw.surahs[p.s - 1] ? raw.surahs[p.s - 1].ayahs.length : 0) ? p.a + 1 : p.a;
+    if (!hint || hint.surah !== p.s || hint.ayah !== nextA) { hint = { surah: p.s, ayah: nextA }; eng.setHint(hint); }
+  }
   else VCUR.gl = Math.max(VCUR.gl, p.g);
   post({ t: "pos", ...p, at: fed });
 }
@@ -183,6 +219,8 @@ self.onmessage = e => {
   } else if (m.t === "port") {
     port = m.port; port.onmessage = onPort;
   } else if (m.t && m.t.startsWith("cal")) { calMsg(m);
+  } else if (m.t === "relock") {
+    relockTo = { s: m.s, a: m.a, w: m.w || 0 };
   } else if (m.t === "hint") {
     hint = m.s ? { surah: m.s, ayah: m.a || 1 } : null;
     if (sess) sess.engine.setHint(hint);
@@ -302,7 +340,7 @@ async function trainVoice() {
 // tes enregistrements d'étalonnage, pour les garder ou les envoyer (fichier .zip : un .wav par verset + rapport)
 async function exportZip() {
   const P = await new Promise((res, rej) => { const r = indexedDB.open("rihal-voix", 1); r.onsuccess = () => { const t = r.result.transaction("versets", "readonly").objectStore("versets").getAll(); t.onsuccess = () => res(t.result); t.onerror = () => rej(t.error); }; r.onerror = () => rej(r.error); });
-  const files = [], info = { app: "Rihal v13", date: new Date().toISOString(), voice: voiceInfo(), verses: [] };
+  const files = [], info = { app: "Rihal v14", date: new Date().toISOString(), voice: voiceInfo(), verses: [] };
   for (const p of P) {
     if (p.audio) files.push({ name: p.key.replace(":", "_") + ".wav", data: wav(p.audio) });
     info.verses.push({ key: p.key, dur: +p.dur.toFixed(2), ok: p.ok, per: p.per != null ? +p.per.toFixed(3) : null, issues: p.issues || [] });
@@ -343,7 +381,7 @@ function lexicon() { // tous les mots du Coran (forme prononcée) -> première o
 }
 async function morpho() {
   if (MORPHO) return MORPHO;
-  if (!morphoP) morphoP = fetch("data/morpho.json?v=13").then(r => r.ok ? r.json() : null).catch(() => null);
+  if (!morphoP) morphoP = fetch("data/morpho.json?v=14").then(r => r.ok ? r.json() : null).catch(() => null);
   MORPHO = await morphoP; return MORPHO;
 }
 const morphOf = (M, s, a, w) => { try { const x = M[s - 1][a - 1]; return x ? x[w] : null; } catch (_) { return null; } };
@@ -356,13 +394,22 @@ async function diagVerse(V, gEnd) {
     idx.forEach((k, t) => lp.set(RING.lp.subarray(k * 251, (k + 1) * 251), t * 251));
     const W = verseWords(V.s, V.a), units = VX.verseUnits(W.map(z => z[1]));
     const d = VX.diagnose(lp, T, units);
+    // durée des madds et des ghunna, mesurée sur ta voix, à ton rythme
+    let dur = null;
+    try {
+      const en = new Float32Array(T); idx.forEach((k, t) => { en[t] = enAt(RING.g[k]); });
+      const r = DUR.measure(lp, T, units, RATE, en);
+      dur = r.unit ? r.items.map(x => ({ w: x.w, kind: x.kind, exp: x.exp, got: x.got, raw: x.raw, verdict: x.verdict, sure: x.sure, end: x.end, pause: x.pause })) : null;
+      if (DBG) console.log("RECO durées", V.s + ":" + V.a, JSON.stringify(r.unit), JSON.stringify(dur));
+    } catch (err) { if (DBG) console.log("RECO durées", err); }
+    const aw = W.map(z => z[2]);
     // les « en trop » viennent surtout du verset voisin ou d'une reprise : on ne les signale pas
     const words = d.words.map(z => ({ w: z.w, text: W[z.w] && W[z.w][2], changed: z.changed, heard: z.heardUnits, items: (z.changed ? z.items : z.items.filter(i => !i.weak)).filter(i => i.kind !== "ajout") })).filter(z => z.items.length);
     // plusieurs mots manquants d'affilée : c'est un saut de passage (ou le suivi qui s'est avancé), pas une faute de mot
     const allOm = z => z.items.every(i => i.kind === "oubli"), om = new Set(words.filter(allOm).map(z => z.w)), drop = new Set();
     for (const w of om) { let a = w, b = w; while (om.has(a - 1)) a--; while (om.has(b + 1)) b++; if (b - a + 1 >= 3) for (let k = a - 1; k <= b + 1; k++) drop.add(k); }
     if (drop.size) for (let i = words.length - 1; i >= 0; i--) if (drop.has(words[i].w)) words.splice(i, 1);
-    if (!words.length) { post({ t: "diag", s: V.s, a: V.a, words: [] }); return; }
+    if (!words.length) { post({ t: "diag", s: V.s, a: V.a, words: [], dur, aw }); return; }
     // un autre mot du Coran ? (souvent : un verset qui ressemble)
     const L = lexicon(), M = words.some(z => z.changed) ? await morpho() : null;
     for (const z of words) {
@@ -378,6 +425,6 @@ async function diagVerse(V, gEnd) {
         if (hw && hw[1] !== W[z.w][1]) z.alt = { s: hit[0], a: hit[1], w: hit[2], text: hw[2], m: M ? morphOf(M, hit[0], hit[1], hit[2]) : null, m0: M ? morphOf(M, V.s, V.a, z.w) : null };
       }
     }
-    post({ t: "diag", s: V.s, a: V.a, words });
+    post({ t: "diag", s: V.s, a: V.a, words, dur, aw });
   } catch (err) { if (DBG) console.log("RECO diag", err); }
 }

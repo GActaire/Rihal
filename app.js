@@ -29,7 +29,7 @@ const saveSettings = p => store.set("settings", { ...settings(), ...p });
 let chapters = [], S = null, cur = 0, ctx = null, playing = null, calibMode = false;
 let wordEls = [], veEls = [], results = [], usrBufs = [];
 let rec = null, listen = null, pendingStart = false;
-const worker = new Worker("worker.js?v=13");
+const worker = new Worker("worker.js?v=14");
 
 /* ---------- petite base locale (IndexedDB) ---------- */
 let dbp = null;
@@ -281,7 +281,7 @@ function renderHome() {
   const st = settings(), sel = $("recSel");
   if (!sel.options.length) RECITERS.forEach(r => { const o = el("option", null, r.name); o.value = r.id; sel.appendChild(o); });
   sel.value = st.rec; $("multi").checked = !!st.multi;
-  hifzCard(); asrUi(); vxCard();
+  hifzCard(); objCard(); asrUi(); vxCard();
   const v = store.get("voice", null), cs = $("calibState");
   cs.textContent = v ? `Voix étalonnée le ${new Date(v.profile.date).toLocaleDateString("fr-FR")}` : "Pas encore étalonnée";
   $("calibBtn").textContent = v ? "Refaire" : "Étalonner";
@@ -624,14 +624,39 @@ function wordMap(s, a) {
   const mp = RihalSearch.mapWord(aw, V.w.map(x => x[0]), "all");
   wmaps.set(k, mp); return mp;
 }
+// texte d'un verset, mot par mot, sans les voyelles : pour reconnaître les versets (ou débuts de versets) identiques
+const vnorm = vi => { const V = S.v[vi]; if (!V._n) V._n = V.w.map(x => RihalSearch.norm(x[0]).join("")); return V._n; };
+function sameUpTo(a, b, w) {
+  if (a === b) return true;
+  const A = vnorm(a), B = vnorm(b); if (w >= A.length || w >= B.length) return false;
+  for (let k = 0; k <= w; k++) if (A[k] !== B[k]) return false;
+  return true;
+}
 function onRecoPos(m) {
   if (rec.scanning || rec.located || !S || !S.id || calibMode || m.lost) return;
-  if (m.s !== S.id) { if (!H) suggestSurah(m.s, m.a); return; }
+  if (m.s !== S.id) {
+    // une autre sourate ? Les passages qui se ressemblent d'une sourate à l'autre trompent souvent un instant :
+    // on ne le propose que si ça dure (au moins 4 positions sur 2,5 s, au-delà du 2e mot)
+    const o = rec.other;
+    if (!o || o.s !== m.s || Math.abs(o.a - m.a) > 1) rec.other = { s: m.s, a: m.a, n: 1, t: Date.now() };
+    else { o.n++; o.a = m.a; if (!H && o.n >= 4 && Date.now() - o.t > 2500 && m.w >= 2) suggestSurah(m.s, m.a); }
+    return;
+  }
+  rec.other = null;
   $("suggest").hidden = true;
-  const vi = m.a - 1; if (vi < 0 || vi >= S.v.length) return;
-  if (H && !inRange(vi)) return;
+  let vi = m.a - 1; if (vi < 0 || vi >= S.v.length) return;
   const mp = wordMap(m.s, m.a);
-  const w = mp ? mp[Math.min(m.w, mp.length - 1)] : Math.min(m.w, S.v[vi].w.length - 1);
+  let w = mp ? mp[Math.min(m.w, mp.length - 1)] : Math.min(m.w, S.v[vi].w.length - 1);
+  // versets qui se répètent (ar-Rahmân, al-Mursalât…) ou qui commencent pareil : si ce qui a été entendu existe aussi
+  // au verset en cours ou au suivant, c'est là qu'il est (on ne saute pas 20 versets plus loin pour un texte identique)
+  const at = rec.vi != null ? rec.vi : cur;
+  if (vi !== at && vi !== at + 1) {
+    for (const c of [at + 1, at]) if (c >= 0 && c < S.v.length && w < S.v[c].w.length && sameUpTo(c, vi, w)) {
+      if (AS.w && sameUpTo(c, vi, Math.min(S.v[c].w.length, S.v[vi].w.length) - 1)) AS.w.postMessage({ t: "relock", s: S.id, a: c + 1, w: m.w });
+      vi = c; break;
+    }
+  }
+  if (H && !inRange(vi)) return;
   prepVerse(vi).then(() => { if (rec && !rec.scanning && S && S.id === m.s) worker.postMessage({ t: "asrPos", i: vi, w, cf: m.cf, end: m.g, ga: m.ga }); });
 }
 function suggestSurah(s, a) {
@@ -725,6 +750,10 @@ worker.onmessage = e => {
       break;
     case "madd": {
       if (!rec || calibMode || (m.kind !== "court" && m.kind !== "long")) return;
+      // avec la reconnaissance vocale, le verdict arrive à la fin du verset, mesuré sur ta voix : pas de marque provisoire
+      // (c'était la source des couleurs qui apparaissaient puis disparaissaient)
+      if (asrReady()) return;
+      if (!((m.kind === "court" && m.ratio < 0.45) || (m.kind === "long" && m.ratio > 2.2))) return;
       liveMark(m);
       const strong = (m.kind === "court" && m.ratio < 0.45) || (m.kind === "long" && m.ratio > 2.2);
       if (!strong || m.i !== rec.vi) return;
@@ -749,8 +778,10 @@ worker.onmessage = e => {
       const res = m.res;
       res.refBuf = bufs.get(keyOf(m.i)); res.usrBuf = usrBufs[m.i];
       res.recName = recInfo(settings().rec).short;
+      res.base = res.items.map(x => ({ ...x }));
       results[m.i] = res; delete stash[m.i];
       mergeAsr(m.i);
+      noteVerse(m.i);
       markVerse(m.i);
       updateProg();
       const bad = res.items.filter(isBad).length;
@@ -820,6 +851,7 @@ const RULE = {
   munfasil: ["Madd séparé", "Voyelle longue en fin de mot, et hamza au début du mot suivant : 4 à 5 temps."],
   gen: ["Voyelle longue", "Cette voyelle se tient plus longtemps qu'une voyelle courte."],
   extra: ["Voyelle courte", "Ici la voyelle est courte (1 temps) : elle ne s'allonge pas."],
+  ghunna: ["Ghunna", "Son nasal (dans le nez) tenu 2 temps : nûn ou mîm avec chadda, ikhfâ', iqlâb, idghâm avec ghunna. Al-Husary la marque toujours nettement."],
   diff: ["Passage différent", "Ta voix ne correspond pas au texte à cet endroit : un mot sauté, changé, ou une hésitation."],
   asr: ["Prononciation", "La reconnaissance a comparé chaque lettre et chaque voyelle que tu as dites au texte du Coran. Elle ne signale un écart que lorsqu'elle est nettement sûre d'elle."]
 };
@@ -837,7 +869,7 @@ function verdictLine(it) {
   if (it.asr) return asrLine(it.asr);
   if (it.kind === "diff") return "Vérifie qu'aucun mot n'est sauté ou changé, puis réécoute le récitateur sur ce passage.";
   if (it.exp == null) return it.kind === "court" ? "Tiens cette voyelle un peu plus longtemps." : it.kind === "long" ? "Tiens cette voyelle un peu moins longtemps." : "Bien tenu.";
-  const want = it.type === "arid" ? `le récitateur en fait ${it.exp}` : it.type === "muttasil" || it.type === "munfasil" ? "il en faut 4 à 5" : `il en faut ${it.exp}`;
+  const want = it.type === "arid" ? (it.voice ? "il en faut au moins 2 (2, 4 ou 6)" : `le récitateur en fait ${it.exp}`) : it.type === "muttasil" || it.type === "munfasil" ? "il en faut 4 à 5" : `il en faut ${it.exp}`;
   if (it.kind === "ok") return `Environ ${tps(it.got)} : c'est juste.`;
   return `Tu l'as tenue environ ${tps(it.got)}, ${want}.`;
 }
@@ -850,7 +882,8 @@ function advice(it) {
     case "tabii": return c ? "Allonge : compte 2 temps, comme deux battements réguliers." : "Raccourcis : 2 temps suffisent.";
     case "lazim": return c ? "Tiens-la sur 6 temps : c'est le madd le plus long, il est obligatoire." : "Raccourcis un peu : 6 temps, pas plus.";
     case "muttasil": case "munfasil": return c ? "Tiens-la plus longtemps : 4 à 5 temps." : "Raccourcis : 4 à 5 temps suffisent.";
-    case "arid": return c ? "En fin de verset, tiens-la plus longtemps, comme le récitateur." : "En fin de verset, le récitateur la tient moins longtemps.";
+    case "arid": return c ? "En fin de verset, la voyelle longue se tient au moins 2 temps (al-Husary en fait souvent 4)." : "En fin de verset, le récitateur la tient moins longtemps.";
+    case "ghunna": return c ? "Garde le son dans le nez 2 temps avant de passer à la lettre suivante, comme al-Husary." : "Raccourcis le son nasal : 2 temps suffisent.";
     default: return c ? "Allonge cette voyelle, comme le récitateur." : "Raccourcis cette voyelle, comme le récitateur.";
   }
 }
@@ -1021,7 +1054,8 @@ function card(vi, it, num, res) {
   const lc = letterChart(vi, it, res); if (lc) more.appendChild(lc);
   more.appendChild(el("p", "why", rule(it)[1]));
   if (it.ref || it.refW) more.appendChild(refButtons(vi, it, res));
-  if (it.compared > 1 && it.kind !== "ok" && it.kind !== "diff") more.appendChild(el("p", "bar-note", `Écart confirmé avec chaque récitateur de comparaison, en tenant compte de ton rythme${store.get("voice", null) ? " et de ta voix" : ""}.`));
+  if (it.voice && it.kind !== "diff") more.appendChild(el("p", "bar-note", "Mesuré sur ta voix, à ton rythme : ta syllabe courte habituelle sert d'unité (1 temps). Le nombre de temps attendu suit la lecture de Hafs telle qu'al-Husary l'applique."));
+  else if (it.compared > 1 && it.kind !== "ok" && it.kind !== "diff") more.appendChild(el("p", "bar-note", `Écart confirmé avec chaque récitateur de comparaison, en tenant compte de ton rythme${store.get("voice", null) ? " et de ta voix" : ""}.`));
   c.appendChild(more);
   return c;
 }
@@ -1047,7 +1081,7 @@ function legend() {
   return l;
 }
 function maddCounts(items) {
-  const m = items.filter(i => i.type !== "diff" && i.kind !== "nf");
+  const m = items.filter(i => i.type !== "diff" && i.type !== "asr" && i.kind !== "diff" && i.kind !== "nf");
   return { all: m.length, ok: m.filter(i => i.kind === "ok").length };
 }
 function openWord(vi, wi) {
@@ -1112,7 +1146,7 @@ function openVerse(vi) {
   const sc = el("div", "score " + (bad.length ? "warn" : "good"));
   const top = el("div", "score-top");
   const t = el("div"); t.appendChild(el("div", "score-main", bad.length ? `${bad.length} point${bad.length > 1 ? "s" : ""} à corriger` : "Rien à corriger ✓"));
-  if (mc.all) t.appendChild(el("div", "score-sub", `${mc.ok} madd sur ${mc.all} bien tenu${mc.ok > 1 ? "s" : ""} · comparé à ${res.nRefs > 1 ? res.nRefs + " récitateurs" : res.recName}, à ton rythme`));
+  if (mc.all) t.appendChild(el("div", "score-sub", `${mc.ok} madd sur ${mc.all} bien tenu${mc.ok > 1 ? "s" : ""} · ${res.voice ? "mesuré sur ta voix, à ton rythme (règles d'al-Husary)" : `comparé à ${res.nRefs > 1 ? res.nRefs + " récitateurs" : res.recName}, à ton rythme`}`));
   top.appendChild(t);
   if (mc.all) top.appendChild(ring(mc.ok / mc.all));
   sc.appendChild(top); body.appendChild(sc);
@@ -1149,8 +1183,8 @@ function openReport() {
   top.appendChild(t); if (mc.all) top.appendChild(ring(mc.ok / mc.all));
   sc.appendChild(top); body.appendChild(sc);
   // par règle : où sont tes points faibles
-  const groups = [["tabii", "Madds naturels (2 temps)"], ["long", "Madds longs (4 à 6 temps)"], ["arid", "Fins de verset"], ["extra", "Voyelles courtes"]];
-  const gOf = it => it.type === "tabii" || it.type === "gen" ? "tabii" : it.type === "arid" ? "arid" : it.type === "extra" ? "extra" : it.type === "diff" ? null : "long";
+  const groups = [["tabii", "Madds naturels (2 temps)"], ["long", "Madds longs (4 à 6 temps)"], ["arid", "Fins de verset"], ["ghunna", "Ghunna (2 temps)"], ["extra", "Voyelles courtes"]];
+  const gOf = it => it.type === "tabii" || it.type === "gen" ? "tabii" : it.type === "arid" ? "arid" : it.type === "ghunna" ? "ghunna" : it.type === "extra" ? "extra" : it.type === "diff" || it.type === "asr" ? null : "long";
   const box = el("div", "rules");
   let tip = null, worst = 0;
   groups.forEach(([g, lab]) => {
@@ -1410,7 +1444,8 @@ function renderHifz() {
   const v = $("hifz"); v.textContent = "";
   const bar = el("header", "bar");
   const back = el("button", "icon-btn"); back.setAttribute("aria-label", "Accueil"); back.innerHTML = '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M15.4 5.4 14 4l-8 8 8 8 1.4-1.4L8.8 12z"/></svg>'; back.onclick = () => { location.hash = ""; };
-  bar.appendChild(back); const tt = el("div", "bar-title"); tt.appendChild(el("span", "h-title", "Mon hifz")); tt.appendChild(el("span", "ar-name", "حِفْظ")); bar.appendChild(tt); bar.appendChild(el("span"));
+  bar.appendChild(back); const tt = el("div", "bar-title"); tt.appendChild(el("span", "h-title", "Mon hifz")); tt.appendChild(el("span", "ar-name", "حِفْظ")); bar.appendChild(tt);
+  const ob = el("button", "btn", "Objectif"); ob.onclick = () => { location.hash = "objectif"; }; bar.appendChild(ob);
   v.appendChild(bar);
   const P = plan(), h = P.h, st = stats(h);
   const sr = el("div", "h-stats");
@@ -1666,13 +1701,277 @@ function logFree() {
   S.t0 = Date.now();
 }
 
+/* ---------- objectif : plan de mémorisation (ou de révision) + tableau de suivi ---------- */
+// Tu choisis une portion (juz, hizb, sourates, pages, tout le Coran) et une durée : Rihal calcule les pages à faire par
+// jour, par semaine, par mois, et les répartit jour par jour. Le suivi se remplit tout seul avec tes récitations :
+// un verset récité sans oubli est fait ; un verset où tu as oublié ou changé un mot est « à revoir ».
+const RP = window.RihalPlan;
+const JUZ_NAME = { 1: "Alif Lâm Mîm", 2: "Sayaqûl", 27: "Qâla fa-mâ khatbukum", 28: "Qad samiʿa", 29: "Tabâraka", 30: "ʿAmma" };
+const OBJ_TYPES = [["juz", "Juz"], ["hizb", "Hizb"], ["sourate", "Sourates"], ["page", "Pages du mushaf"], ["tout", "Tout le Coran"]];
+const WD = ["L", "M", "M", "J", "V", "S", "D"];
+const objGet = () => store.get("objectif", null);
+const objSet = o => store.set("objectif", o);
+// suivi verset par verset : "s:a" -> { d: date de la dernière récitation, ok: fois sans oubli, ko: fois avec oubli, st: 0 juste · 1 oubli/mot changé · 2 tajwid seulement }
+const prog = () => store.get("prog", {});
+const startName = x => { const [s, a] = RP.sa(x); return `${surName(s)}${a > 1 ? " " + a : ""}`; };
+function unitLabelObj(type, k) {
+  const st = { juz: () => RP.range("juz", k)[0], hizb: () => RP.range("hizb", k)[0], page: () => RP.range("page", k)[0] }[type];
+  if (type === "juz") return `Juz ${k}${JUZ_NAME[k] ? " · " + JUZ_NAME[k] : ""} (${startName(st())})`;
+  if (type === "hizb") return `Hizb ${k} (${startName(st())})`;
+  if (type === "page") return `Page ${k} (${startName(st())})`;
+  if (type === "sourate") return `${k}. ${surName(k)}`;
+  return "";
+}
+const objMax = t => ({ juz: 30, hizb: 60, sourate: 114, page: 604 })[t] || 1;
+function scopeLabel(o) {
+  if (o.type === "tout") return "Tout le Coran";
+  const one = +o.from === +o.to, lo = Math.min(o.from, o.to), hi = Math.max(o.from, o.to);
+  if (o.type === "juz") return one ? `Juz ${lo}${JUZ_NAME[lo] ? " · " + JUZ_NAME[lo] : ""}` : `Juz ${lo} à ${hi}`;
+  if (o.type === "hizb") return one ? `Hizb ${lo}` : `Hizb ${lo} à ${hi}`;
+  if (o.type === "page") return one ? `Page ${lo}` : `Pages ${lo} à ${hi}`;
+  return one ? surName(lo) : `${surName(lo)} → ${surName(hi)}`;
+}
+const fmtN = (x, d = 1) => { const v = Math.round(x * 10 ** d) / 10 ** d; return String(v).replace(".", ","); };
+const pagesTxt = x => x < 0.95 ? `${fmtN(x * 15, 0)} lignes` : `${fmtN(x)} page${x >= 1.95 ? "s" : ""}`;
+const partTxt = c => `${surName(c.s)} ${c.a === c.b ? c.a : c.a + "–" + c.b}`;
+const dLong = d => { const t = RP.parse(d); return t.toLocaleDateString("fr-FR", t.getFullYear() === new Date().getFullYear() ? { weekday: "long", day: "numeric", month: "long" } : { day: "numeric", month: "long", year: "numeric" }); };
+const pagesOf = parts => { const a = Math.min(...parts.map(c => Math.min(c.p0, c.p1))), b = Math.max(...parts.map(c => Math.max(c.p0, c.p1))); return a === b ? `page ${a}` : `pages ${a}–${b}`; };
+
+// enregistre le résultat d'un verset récité (appelé à chaque correction, et quand la reconnaissance la complète)
+const noted = new WeakMap();
+function noteVerse(vi) {
+  if (!S || !S.id || calibMode || !results[vi]) return;
+  const res = results[vi], V = S.v[vi]; if (!V) return;
+  const hint = H && [...(H.hints || [])].some(k => +k.split(":")[0] === vi);
+  const forgot = hint || res.items.some(it => it.kind === "diff");
+  const tj = res.items.some(it => it.kind === "court" || it.kind === "long");
+  const st = forgot ? 1 : tj ? 2 : 0;
+  const P = prog(), k = `${S.id}:${V.n}`, e = P[k] || { ok: 0, ko: 0 };
+  const prev = noted.get(res);
+  if (prev == null) { if (forgot) e.ko++; else e.ok++; }
+  else if ((prev === 1) !== forgot) { if (forgot) { e.ko++; e.ok = Math.max(0, e.ok - 1); } else { e.ok++; e.ko = Math.max(0, e.ko - 1); } }
+  noted.set(res, st);
+  e.d = dstr(); e.st = st; P[k] = e;
+  store.set("prog", P);
+}
+// état d'un verset pour l'objectif : "ok" fait, "bad" à revoir (oubli), "tj" fait mais tajwid à soigner, null pas encore
+function vState(x, since, P) {
+  const [s, a] = RP.sa(x), e = P[`${s}:${a}`];
+  if (!e || !e.d || e.d < since) return null;
+  return e.st === 1 ? "bad" : e.st === 2 ? "tj" : "ok";
+}
+function objPlan(o) {
+  const base = { type: o.type, from: o.from, to: o.to, dir: o.dir, days: o.days };
+  if (o.re) return RP.make({ ...base, list: o.re.list, start: o.re.start, n: Math.max(1, RP.workDays(o.re.start, o.end, null).length), unit: "jours" });
+  return RP.make({ ...base, start: o.start, n: o.n, unit: o.unit });
+}
+function dayState(day, o, P) {
+  const today = dstr();
+  if (o.marks && o.marks[day.date]) return "ok";
+  let ok = 0, bad = 0, any = 0;
+  for (const x of day.verses) { const st = vState(x, o.start, P); if (st) any++; if (st === "ok" || st === "tj") ok++; if (st === "bad") bad++; }
+  if (bad) return "bad";
+  if (ok === day.verses.length && ok) return "ok";
+  if (day.date < today) return any ? "part-late" : "late";
+  return any ? "part" : "todo";
+}
+const ST_TXT = { ok: ["✓ Fait", "ok"], bad: ["⚠ À revoir", "bad"], late: ["✗ En retard", "late"], "part-late": ["… Pas fini", "late"], part: ["… Commencé", "part"], todo: ["· À faire", "todo"] };
+function goVerse(s, a) { store.set("last", { s, v: a - 1 }); if (location.hash === "#s" + s) openSurah(s); else location.hash = "s" + s; }
+function objSummary(o) {
+  const pl = objPlan(o), P = prog(), today = dstr();
+  const [g0, g1] = RP.range(o.type, o.from, o.to);
+  let done = 0, donePages = 0, bad = 0, tj = 0;
+  for (let x = g0; x <= g1; x++) { const st = vState(x, o.start, P); if (st === "ok" || st === "tj") { done++; donePages += RP.weight(x); } if (st === "bad") bad++; if (st === "tj") tj++; }
+  for (const d of pl.days) if (o.marks && o.marks[d.date]) for (const x of d.verses) if (!vState(x, o.start, P)) { done++; donePages += RP.weight(x); }
+  const total = RP.order(g0, g1, "debut").reduce((t, x) => t + RP.weight(x), 0);
+  const expected = (o.re ? o.re.before : 0) + pl.days.filter(d => d.date < today).reduce((t, d) => t + d.pages, 0);
+  const todayDay = pl.days.find(d => d.date === today) || null;
+  return { pl, P, g0, g1, done, donePages, bad, tj, total, expected: Math.min(total, expected), todayDay, verses: g1 - g0 + 1 };
+}
+function objCard() {
+  const box = $("objCard"); if (!box) return;
+  box.textContent = "";
+  const o = objGet(), t = el("div");
+  t.appendChild(el("b", null, "Mon objectif"));
+  if (!o) { t.appendChild(el("span", null, "Un juz, un hizb, des sourates : choisis une durée, Rihal calcule tes pages par jour.")); box.appendChild(t); box.appendChild(el("span", "oc-r", "＋")); }
+  else {
+    const m = objSummary(o), d = m.todayDay;
+    t.appendChild(el("span", null, `${scopeLabel(o)} · ${d ? "aujourd'hui : " + d.parts.slice(0, 2).map(partTxt).join(", ") + (d.parts.length > 2 ? "…" : "") : "pas de portion prévue aujourd'hui"}`));
+    box.appendChild(t);
+    const r = el("span", "oc-r"); r.appendChild(el("span", null, `${Math.round(m.donePages / m.total * 100)} %`)); r.appendChild(el("span", null, `${fmtN(m.pl.perDay)} p./jour`)); box.appendChild(r);
+  }
+  box.onclick = () => { location.hash = "objectif"; };
+}
+
+// ----- l'écran « Mon objectif »
+let objDraft = null;
+function renderObjectif() {
+  const v = $("objectif"); v.textContent = "";
+  const bar = el("header", "bar");
+  const back = el("button", "icon-btn"); back.setAttribute("aria-label", "Accueil"); back.innerHTML = '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M15.4 5.4 14 4l-8 8 8 8 1.4-1.4L8.8 12z"/></svg>'; back.onclick = () => { location.hash = ""; };
+  bar.appendChild(back); const tt = el("div", "bar-title"); tt.appendChild(el("span", "h-title", "Mon objectif")); tt.appendChild(el("span", "ar-name", "هَدَف")); bar.appendChild(tt);
+  const hz2 = el("button", "btn", "Mon hifz"); hz2.onclick = () => { location.hash = "hifz"; }; bar.appendChild(hz2);
+  v.appendChild(bar);
+  const o = objGet();
+  if (!o || objDraft) objForm(v, o); else objView(v, o);
+}
+function objForm(v, cur0) {
+  const d = objDraft = objDraft || (cur0 ? { ...cur0 } : { type: "juz", from: 30, to: 30, dir: "fin", n: 2, unit: "mois", start: dstr(), days: [true, true, true, true, true, true, true], mode: "apprendre" });
+  v.appendChild(el("p", "h-note", "Choisis ce que tu veux apprendre (ou réviser) et en combien de temps. Le calcul se met à jour pendant que tu choisis."));
+  const box = el("div", "settings");
+  const sel = (label, opts, val, on) => { const lab = el("label", "field"); lab.appendChild(el("span", null, label)); const s = el("select"); opts.forEach(([k, t]) => { const op = el("option", null, t); op.value = k; s.appendChild(op); }); s.value = val; s.onchange = () => on(s.value); lab.appendChild(s); return lab; };
+  box.appendChild(sel("But", [["apprendre", "Apprendre par cœur (hifz)"], ["reviser", "Réviser ce que je connais déjà"]], d.mode, x => { d.mode = x; redraw(); }));
+  box.appendChild(sel("Portion", OBJ_TYPES, d.type, x => { d.type = x; const mx = objMax(x); d.from = x === "juz" ? 30 : x === "hizb" ? 59 : x === "sourate" ? 78 : x === "page" ? 582 : 1; d.to = x === "juz" ? 30 : x === "hizb" ? 60 : x === "sourate" ? 114 : x === "page" ? 604 : 1; if (d.to > mx) d.to = mx; redraw(true); }));
+  if (d.type !== "tout") {
+    const mx = objMax(d.type), opts = []; for (let k = 1; k <= mx; k++) opts.push([k, unitLabelObj(d.type, k)]);
+    const r2 = el("div", "o-row2");
+    r2.appendChild(sel("De", opts, d.from, x => { d.from = +x; if (d.to < d.from) d.to = d.from; redraw(true); }));
+    r2.appendChild(sel("À", opts, d.to, x => { d.to = +x; if (d.to < d.from) d.from = d.to; redraw(true); }));
+    box.appendChild(r2);
+  }
+  box.appendChild(sel("Ordre", [["fin", "De la fin vers le début (an-Nâs d'abord)"], ["debut", "Du début vers la fin"]], d.dir, x => { d.dir = x; redraw(); }));
+  // durée
+  const lab = el("label", "field"); lab.appendChild(el("span", null, "En combien de temps ?"));
+  const r3 = el("div", "o-row3"), num = el("input"); num.type = "number"; num.min = 1; num.max = 999; num.value = d.n; num.inputMode = "numeric";
+  num.onchange = () => { const k = Math.max(1, Math.min(999, Math.round(+num.value || 1))); d.n = k; redraw(); }; // (au changement, pas à chaque touche : le clavier reste ouvert)
+  r3.appendChild(num);
+  const us = el("select"); [["jours", "jour(s)"], ["semaines", "semaine(s)"], ["mois", "mois"]].forEach(([k, t]) => { const op = el("option", null, t); op.value = k; us.appendChild(op); }); us.value = d.unit; us.onchange = () => { d.unit = us.value; redraw(); };
+  r3.appendChild(us); lab.appendChild(r3); box.appendChild(lab);
+  const quick = el("div", "chips"); [[1, "jours", "1 jour"], [3, "jours", "3 jours"], [1, "semaines", "1 sem."], [1, "mois", "1 mois"], [2, "mois", "2 mois"], [3, "mois", "3 mois"], [6, "mois", "6 mois"], [12, "mois", "1 an"]].forEach(([n, u, t]) => { const c = el("button", "chip" + (+d.n === n && d.unit === u ? " on" : ""), t); c.type = "button"; c.onclick = () => { d.n = n; d.unit = u; redraw(); }; quick.appendChild(c); });
+  box.appendChild(quick);
+  const lab2 = el("label", "field"); lab2.appendChild(el("span", null, "À partir du"));
+  const dt = el("input"); dt.type = "date"; dt.value = d.start; dt.onchange = () => { if (/^\d{4}-\d\d-\d\d$/.test(dt.value)) { d.start = dt.value; redraw(); } };
+  lab2.appendChild(dt); box.appendChild(lab2);
+  const lab3 = el("div", "field"); lab3.appendChild(el("span", null, "Jours de travail dans la semaine"));
+  const ch = el("div", "chips"); WD.forEach((t, i) => { const c = el("button", "chip" + (d.days[i] ? " on" : ""), t); c.type = "button"; c.onclick = () => { d.days[i] = !d.days[i]; if (!d.days.some(Boolean)) d.days[i] = true; redraw(); }; ch.appendChild(c); });
+  lab3.appendChild(ch); box.appendChild(lab3);
+  v.appendChild(box);
+  // le calcul
+  const p = RP.make(d), calc = el("div", "o-calc");
+  calc.appendChild(el("span", null, `${scopeLabel(d)} : ${fmtN(p.total)} pages, ${p.verses} versets · du ${dLong(d.start)} au ${dLong(p.end)} (${p.days.length} jour${p.days.length > 1 ? "s" : ""} de travail)`));
+  const big = el("div", "o-big", `${pagesTxt(p.perDay)} par jour`); calc.appendChild(big);
+  const span = RP.workDays(d.start, p.end, null).length;
+  calc.appendChild(el("span", null, `${span >= 7 ? `soit ${pagesTxt(p.perWeek)} par semaine` : `${p.days.length} jour${p.days.length > 1 ? "s" : ""} de travail`}${span >= 28 ? ` · ${pagesTxt(p.perMonth)} par mois` : ""}${p.perDay >= 0.95 ? ` · environ ${fmtN(p.lines, 0)} lignes par jour` : ""} (mushaf de Médine, 15 lignes par page)`));
+  const hard = d.mode === "apprendre" ? p.perDay > 2 ? "C'est un rythme très soutenu : beaucoup de maîtres conseillent plutôt une demi-page à une page par jour, avec la révision à côté." : p.perDay < 0.2 ? "Rythme très doux : idéal pour bien ancrer, ou à côté des études." : null : null;
+  if (hard) calc.appendChild(el("span", "h-note", hard));
+  if (p.days[0]) calc.appendChild(el("span", "h-note", `1er jour : ${p.days[0].parts.map(partTxt).join(", ")}.`));
+  v.appendChild(calc);
+  const acts = el("div", "acts");
+  const ok = el("button", "btn primary", cur0 ? "Enregistrer les changements" : "Créer mon objectif");
+  ok.onclick = () => { const o = { ...d, end: p.end, created: cur0 ? cur0.created : dstr(), marks: cur0 && cur0.start === d.start ? cur0.marks || {} : {} }; delete o.re; objSet(o); objDraft = null; renderObjectif(); };
+  acts.appendChild(ok);
+  if (cur0) { const c = el("button", "btn", "Annuler"); c.onclick = () => { objDraft = null; renderObjectif(); }; acts.appendChild(c); }
+  v.appendChild(acts);
+  function redraw(scroll) { const y = window.scrollY; renderObjectif(); if (!scroll) window.scrollTo(0, y); }
+}
+function objView(v, o) {
+  const m = objSummary(o), today = dstr(), pl = m.pl;
+  // en-tête : le calcul
+  const calc = el("div", "o-calc");
+  calc.appendChild(el("b", null, `${o.mode === "reviser" ? "Réviser" : "Apprendre"} : ${scopeLabel(o)}`));
+  calc.appendChild(el("span", null, `${fmtN(m.total)} pages · ${m.verses} versets · du ${dLong(o.start)} au ${dLong(o.end)}${o.dir === "fin" ? " · de la fin vers le début" : ""}`));
+  const g = el("div", "h-stats");
+  const span = RP.workDays(o.start, o.end, null).length;
+  [[pagesTxt(pl.perDay), "par jour"], span >= 7 ? [pagesTxt(pl.perWeek), "par semaine"] : [`${pl.days.length}`, "jours de travail"], span >= 28 ? [pagesTxt(pl.perMonth), "par mois"] : [pagesTxt(m.total), "au total"], [`${fmtN(pl.lines, 0)}`, "lignes par jour"]].forEach(([a, b]) => { const c = el("div", "h-stat"); c.appendChild(el("b", null, a)); c.appendChild(el("span", null, b)); g.appendChild(c); });
+  calc.appendChild(g);
+  v.appendChild(calc);
+  // avancement
+  const pr = el("div", "h-prog"); const fill = el("i"); fill.style.width = Math.max(0.5, m.donePages / m.total * 100).toFixed(1) + "%"; pr.appendChild(fill); v.appendChild(pr);
+  const diff = m.donePages - m.expected;
+  const ahead = Math.abs(diff) < Math.max(0.25, pl.perDay * 0.5) ? "Tu es dans les temps." : diff > 0 ? `En avance de ${pagesTxt(diff)}.` : `En retard de ${pagesTxt(-diff)}.`;
+  v.appendChild(el("p", "h-note", `${fmtN(m.donePages)} / ${fmtN(m.total)} pages faites (${Math.round(m.donePages / m.total * 100)} %) · prévu avant aujourd'hui : ${fmtN(m.expected)} pages. ${today > o.end ? "La période est terminée." : ahead}`));
+  // aujourd'hui
+  v.appendChild(el("h3", "sub-h", "Aujourd'hui"));
+  const d = m.todayDay;
+  if (!d) v.appendChild(el("p", "h-tip", today < o.start ? `L'objectif commence ${dLong(o.start)}.` : today > o.end ? "Objectif terminé. Fais le point sur ce qui reste à revoir ci-dessous, ou fixe-toi un nouvel objectif." : "Jour de repos ✓. Tu peux réviser ce qui est à revoir."));
+  else {
+    const st = dayState(d, o, m.P);
+    const b = el("button", "h-task" + (o.mode === "reviser" ? " m-manzil" : ""));
+    const l = el("span", "h-task-l"); l.appendChild(el("span", "h-kind", `${o.mode === "reviser" ? "Révision" : "Nouveau"} du jour · ${pagesTxt(d.pages)}`));
+    l.appendChild(el("b", null, d.parts.map(partTxt).join(" · ")));
+    l.appendChild(el("span", "h-sub", `${pagesOf(d.parts)} · ${ST_TXT[st][0]}`));
+    b.appendChild(l); b.appendChild(el("span", "h-go", "Réciter"));
+    const first = d.parts.find(c => { for (let a = c.a; a <= c.b; a++) if (vState(RP.g(c.s, a), o.start, m.P) !== "ok") return true; return false; }) || d.parts[0];
+    b.onclick = () => goVerse(first.s, first.a);
+    v.appendChild(b);
+    const acts = el("div", "acts");
+    const mk = el("button", "btn", o.marks && o.marks[today] ? "✓ Marqué comme fait (annuler)" : "Marquer comme fait");
+    mk.onclick = () => { const oo = objGet(); oo.marks = oo.marks || {}; if (oo.marks[today]) delete oo.marks[today]; else oo.marks[today] = 1; objSet(oo); renderObjectif(); };
+    acts.appendChild(mk); v.appendChild(acts);
+    v.appendChild(el("p", "h-note", "Le suivi se remplit tout seul quand tu récites avec Rihal : un verset récité sans oubli est fait, un verset où un mot a été oublié ou changé passe « à revoir »."));
+  }
+  // à revoir (d'après tes récitations)
+  const rev = [], tjl = [];
+  for (let x = m.g0; x <= m.g1; x++) { const st = vState(x, "0000", m.P); if (st === "bad") rev.push(x); else if (st === "tj") tjl.push(x); }
+  const group = list => { const out = []; for (const x of list) { const [s, a] = RP.sa(x), L = out[out.length - 1]; if (L && L.s === s && a === L.b + 1) L.b = a; else if (L && L.s === s) { L.more.push([L.a, L.b]); L.a = a; L.b = a; } else out.push({ s, a, b: a, more: [] }); } return out.map(r => ({ s: r.s, ranges: [...r.more, [r.a, r.b]] })); };
+  v.appendChild(el("h3", "sub-h", "À revoir (d'après tes récitations)"));
+  if (!rev.length && !tjl.length) v.appendChild(el("p", "empty", m.done ? "Rien à revoir pour l'instant ✓" : "Récite avec Rihal : les versets où tu oublies un mot apparaîtront ici."));
+  const revRow = (r, cls, what) => {
+    const row = el("div", "o-rev" + (cls ? " " + cls : "")), t = el("span");
+    t.appendChild(el("b", null, surName(r.s))); t.appendChild(el("span", "h-sub", `${what} : v. ${r.ranges.map(([a, b]) => a === b ? a : a + "–" + b).join(", ")}`));
+    row.appendChild(t); const go = el("button", "btn", "Réviser"); go.onclick = () => goVerse(r.s, r.ranges[0][0]); row.appendChild(go);
+    v.appendChild(row);
+  };
+  group(rev).forEach(r => revRow(r, "", "oubli ou mot changé"));
+  group(tjl).slice(0, 8).forEach(r => revRow(r, "tj", "tajwid à soigner (madd, ghunna)"));
+  // ce qui est solide
+  const solid = (() => { let n = 0; for (let x = m.g0; x <= m.g1; x++) { const [s, a] = RP.sa(x), e = m.P[`${s}:${a}`]; if (e && e.st !== 1 && e.ok >= 2) n++; } return n; })();
+  if (solid) v.appendChild(el("p", "h-note", `Solides (récités au moins 2 fois sans oubli) : ${solid} verset${solid > 1 ? "s" : ""} sur ${m.verses}. Ils n'ont besoin que de la révision habituelle.`));
+  // le tableau de suivi
+  v.appendChild(el("h3", "sub-h", "Tableau de suivi"));
+  const lg = el("div", "o-legend"); ["ok", "bad", "late", "part", "todo"].forEach(k => lg.appendChild(el("span", "o-st " + ST_TXT[k][1], ST_TXT[k][0]))); v.appendChild(lg);
+  const tbl = el("table", "o-tbl"), th = el("tr");
+  const weekly = pl.days.length > 45;
+  [weekly ? "Semaine" : "Jour", "Portion", "Pages", "État"].forEach((h, i) => { const c = el("th", i === 2 ? "o-num" : null, h); th.appendChild(c); });
+  tbl.appendChild(th);
+  const rows = weekly ? (() => { const W = []; for (const day of pl.days) { const k = Math.floor((RP.parse(day.date) - RP.parse(pl.days[0].date)) / (7 * DAY)); (W[k] = W[k] || { date: day.date, last: day.date, verses: [], pages: 0, list: [] }); W[k].last = day.date; W[k].verses.push(...day.verses); W[k].pages += day.pages; W[k].list.push(day); } return W.filter(Boolean).map(w => ({ ...w, parts: RP.chunks(w.verses) })); })() : pl.days;
+  rows.forEach((r, i) => {
+    const tr = el("tr", "go");
+    const isToday = weekly ? r.date <= today && today <= r.last : r.date === today;
+    const st = weekly ? (() => { const ss = r.list.map(dd => dayState(dd, o, m.P)); return ss.includes("bad") ? "bad" : ss.every(x => x === "ok") ? "ok" : ss.some(x => x === "late" || x === "part-late") ? "late" : ss.some(x => x !== "todo") ? "part" : "todo"; })() : dayState(r, o, m.P);
+    if (isToday) tr.classList.add("today"); if (st === "late" || st === "part-late") tr.classList.add("late");
+    tr.appendChild(el("td", null, weekly ? `S${i + 1} · ${fmtDay(r.date)}` : fmtDay(r.date)));
+    const parts = r.parts.map(partTxt); tr.appendChild(el("td", null, parts.length > 3 ? `${parts[0]} … ${parts[parts.length - 1]}` : parts.join(" · ")));
+    tr.appendChild(el("td", "o-num", fmtN(r.pages)));
+    tr.appendChild(el("td", "o-st " + ST_TXT[st][1], ST_TXT[st][0]));
+    tr.onclick = () => goVerse(r.parts[0].s, r.parts[0].a);
+    tbl.appendChild(tr);
+  });
+  v.appendChild(tbl);
+  // actions
+  v.appendChild(el("h3", "sub-h", "Ajuster"));
+  const acts = el("div", "acts");
+  const rest = [];
+  for (const day of pl.days) for (const x of day.verses) if (!(o.marks && o.marks[day.date]) && !["ok", "tj"].includes(vState(x, o.start, m.P))) rest.push(x);
+  if (today <= o.end && rest.length) {
+    const re = el("button", "btn primary", "Recalculer le rythme à partir d'aujourd'hui");
+    re.onclick = () => { const oo = objGet(); oo.re = { start: today, list: rest, before: m.donePages }; objSet(oo); renderObjectif(); };
+    acts.appendChild(re);
+  }
+  const ed = el("button", "btn", "Modifier l'objectif"); ed.onclick = () => { objDraft = { ...o }; delete objDraft.re; renderObjectif(); }; acts.appendChild(ed);
+  if (o.mode !== "reviser") {
+    const ah = el("button", "btn", "Ajouter ces sourates à Mon hifz");
+    ah.onclick = async () => {
+      ah.disabled = true;
+      const sur = []; for (const x of RP.order(m.g0, m.g1, o.dir)) { const s = RP.sa(x)[0]; if (!sur.includes(s)) sur.push(s); }
+      let ok = 0; for (const s of sur) if (await addSurah(s, false)) ok++;
+      alertMsg(v, ok === sur.length ? `${ok} sourate${ok > 1 ? "s" : ""} ajoutée${ok > 1 ? "s" : ""} à Mon hifz, dans l'ordre de ton objectif (sourates entières).` : "Certaines sourates n'ont pas pu être chargées : vérifie ta connexion.");
+      ah.disabled = false;
+    };
+    acts.appendChild(ah);
+  }
+  const del = el("button", "btn ghost", "Supprimer l'objectif"); del.onclick = () => { if (!confirm("Supprimer cet objectif ? Le suivi de tes versets récités est gardé.")) return; store.set("objectif", null); renderObjectif(); }; acts.appendChild(del);
+  v.appendChild(acts);
+  if (o.re) v.appendChild(el("p", "h-note", `Rythme recalculé le ${dLong(o.re.start)} : ce qui restait est réparti jusqu'au ${dLong(o.end)}.`));
+}
+
 /* ---------- reconnaissance vocale (reco.js) : modèle entraîné sur des dizaines de milliers de récitations, sur l'appareil ---------- */
 const AS = { w: null, state: "off", loaded: 0, total: 0, err: "", step: "" };
 const asrReady = () => AS.state === "ready";
 const awCache = new Map(); // "sourate:verset" -> mots du verset tels que le modèle les connaît
 function asrInit() {
   if (AS.w) return;
-  try { AS.w = new Worker("reco.js?v=13", { type: "module" }); }
+  try { AS.w = new Worker("reco.js?v=14", { type: "module" }); }
   catch (e) { AS.state = "error"; AS.err = "ce navigateur ne permet pas la reconnaissance vocale"; asrUi(); return; }
   AS.state = "loading"; AS.loaded = 0; AS.total = 0; AS.step = ""; asrUi();
   // le son part directement du fil d'analyse vers la reconnaissance, sans passer par l'écran
@@ -1742,12 +2041,13 @@ function updateAutoBtn() {
 function route() {
   logFree();
   const m = location.hash.match(/^#s(\d+)$/);
-  $("hifz").hidden = true; $("voix").hidden = true; if (VX.on && location.hash !== "#voix") vxPause();
+  $("hifz").hidden = true; $("voix").hidden = true; $("objectif").hidden = true; if (VX.on && location.hash !== "#voix") vxPause();
   if (m) openSurah(+m[1]);
   else if (location.hash === "#etalonnage") { pendingH = null; openSurah(1, true); }
   else {
     stopAll(); S = null; H = null; calibMode = false; $("surah").hidden = true; $("dock").hidden = true; closeSheet(); $("hifzBar").hidden = true;
     if (location.hash === "#hifz") { $("home").hidden = true; $("hifz").hidden = false; renderHifz(); }
+    else if (location.hash === "#objectif") { $("home").hidden = true; $("objectif").hidden = false; objDraft = null; renderObjectif(); }
     else if (location.hash === "#voix") { $("home").hidden = true; $("voix").hidden = false; renderVoix(); }
     else { $("home").hidden = false; renderHome(); }
     window.scrollTo(0, 0);
@@ -1792,26 +2092,73 @@ loadChapters().then(c => {
   route();
 });
 /* ---------- voyelles, lettres, mots : ce que la reconnaissance a entendu ---------- */
-const asrDiag = {}; // indice du verset -> mots avec un écart sûr
+const asrDiag = {}; // indice du verset -> { words: mots avec un écart sûr, dur: durées mesurées sur ta voix }
 function onDiag(m) {
   if (!S) return;
   const vi = S.v.findIndex(V => V.k === pad3(m.s) + pad3(m.a)); if (vi < 0) return;
-  asrDiag[vi] = m.words;
-  if (results[vi]) { results[vi].asrDone = false; mergeAsr(vi); markVerse(vi); }
+  // les mots du modèle et ceux affichés (quran.com) peuvent être découpés un peu différemment : on les relie
+  const mp = m.aw && m.aw.length && window.RihalSearch ? RihalSearch.mapWord(m.aw, S.v[vi].w.map(x => x[0]), "all") : null;
+  const W = w => mp ? (mp[Math.min(w, mp.length - 1)] ?? w) : w;
+  asrDiag[vi] = { words: (m.words || []).map(z => ({ ...z, w: W(z.w) })), dur: m.dur ? m.dur.map(x => ({ ...x, w: W(x.w) })) : null };
+  if (results[vi]) { mergeAsr(vi); markVerse(vi); noteVerse(vi); }
 }
+const TYPE_OF = x => x.kind === "ghunna" ? "ghunna" : x.end ? "arid" : x.exp >= 6 ? "lazim" : x.exp >= 4 ? "muttasil" : "tabii";
+// Raisonnement « à la Tarteel » : un madd n'est faux que si la mesure sur TA voix (à ton rythme) le dit nettement.
+// - mesure sur ta voix « juste » → juste, même si la comparaison au récitateur hésitait ;
+// - mesure « faux » + récitateur d'accord → faux ; mesure « faux » seule → seulement si l'écart est net ;
+// - pas de mesure possible sur ce madd → on ne garde que les écarts énormes vus par la comparaison au récitateur.
 function mergeAsr(vi) {
   const res = results[vi], d = asrDiag[vi];
-  if (!res || !d || res.asrDone) return;
-  res.asrDone = true;
-  res.items = res.items.filter(it => it.type !== "asr");
-  // la reconnaissance a écouté tout le verset : un « mot à revoir » qu'elle n'a pas entendu de travers était une fausse alerte
-  res.items = res.items.filter(it => !(it.kind === "diff" && !d.some(z => z.w === it.w)));
-  for (const z of d) {
-    const ex = res.items.find(it => it.w === z.w && it.kind === "diff");
-    if (ex) { ex.asr = z; continue; }
-    res.items.push({ w: z.w, kind: "diff", type: "asr", asr: z, mi: 1000 + z.w });
+  if (!res) return;
+  const base = (res.base || res.items).map(x => ({ ...x }));
+  let items = base;
+  if (d && d.dur) {
+    res.voice = true;
+    const isM = it => it.mi != null && it.mi < 1000 && !["extra", "diff", "gen"].includes(it.type);
+    const used = new Set();
+    const words = [...new Set(items.filter(isM).map(it => it.w))];
+    for (const w of words) {
+      const E = items.filter(it => isM(it) && it.w === w).sort((a, b) => (a.li ?? 0) - (b.li ?? 0) || (a.ref ? a.ref[0] : 0) - (b.ref ? b.ref[0] : 0));
+      const A = d.dur.filter(x => x.kind === "madd" && x.w === w);
+      E.forEach((it, i) => {
+        const j = A.length === E.length ? i : A.length ? Math.round(i * (A.length - 1) / Math.max(1, E.length - 1)) : -1;
+        const a = j >= 0 ? A[j] : null;
+        if (!a || used.has(a)) {
+          if (it.kind === "court" || it.kind === "long") { const big = it.kind === "court" ? it.ratio < 0.45 : it.ratio > 2.2; if (!big) it.kind = "ok"; }
+          return;
+        }
+        used.add(a);
+        let kind = "ok";
+        if (a.verdict !== "ok") kind = a.verdict === it.kind || a.sure ? a.verdict : "ok";
+        Object.assign(it, { kind, got: a.got, exp: it.type === "arid" ? Math.max(2, Math.min(6, Math.round(a.got / 2) * 2)) : a.exp, voice: true });
+        if (it.type === "arid" && kind === "court") it.exp = 2;
+      });
+    }
+    // madd ou ghunna repéré seulement par la mesure sur ta voix (le récitateur n'a pas pu être aligné ici) : écart net seulement
+    d.dur.forEach((a, k) => {
+      if (used.has(a) || a.verdict === "ok" || !a.sure) return;
+      const type = TYPE_OF(a);
+      items.push({ w: a.w, type, kind: a.verdict, exp: type === "arid" ? 2 : a.exp, got: a.got, mi: 2000 + k, voice: true, syl: null });
+    });
+    // voyelle courte « tenue » : la mesure sur ta voix n'a rien vu d'anormal → fausse alerte
+    items = items.filter(it => it.type !== "extra");
+  } else if (asrReady()) {
+    // pas encore assez de voix pour connaître ton rythme (tout début) : seulement les écarts énormes
+    for (const it of items) if ((it.kind === "court" || it.kind === "long") && it.ratio != null && !(it.kind === "court" ? it.ratio < 0.45 : it.ratio > 2.2)) it.kind = "ok";
   }
-  res.items.sort((a, b) => a.w - b.w);
+  if (d) {
+    const W = d.words;
+    items = items.filter(it => it.type !== "asr");
+    // la reconnaissance a écouté tout le verset : un « mot à revoir » qu'elle n'a pas entendu de travers était une fausse alerte
+    items = items.filter(it => !(it.kind === "diff" && !W.some(z => z.w === it.w)));
+    for (const z of W) {
+      const ex = items.find(it => it.w === z.w && it.kind === "diff");
+      if (ex) { ex.asr = z; continue; }
+      items.push({ w: z.w, kind: "diff", type: "asr", asr: z, mi: 1000 + z.w });
+    }
+  }
+  items.sort((a, b) => a.w - b.w || (a.ref ? a.ref[0] : 0) - (b.ref ? b.ref[0] : 0));
+  res.items = items;
 }
 const VNAME = { "َ": "fatha (a)", "ُ": "damma (ou)", "ِ": "kasra (i)", "": "soukoun (pas de voyelle)" };
 const syl = (letter, v) => letter + (v || "ْ");

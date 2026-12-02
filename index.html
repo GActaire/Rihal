@@ -405,6 +405,37 @@ details.more[open]{display:flex;flex-direction:column;gap:10px}
 .vr-dots i{width:9px;height:9px;border-radius:50%}
 .d-ok{background:var(--m-ok)} .d-court{background:var(--m-short)} .d-long{background:var(--m-long)} .d-diff{background:var(--m-diff)}
 @media (max-width:480px){.rule-row{grid-template-columns:1fr 60px 40px}.beat-row{grid-template-columns:64px 1fr auto}}
+/* v14 : objectif (plan de mémorisation, tableau de suivi) */
+.obj-card{display:flex;justify-content:space-between;align-items:center;gap:12px;width:100%;text-align:left;border:1.5px solid var(--m-accent);border-radius:18px;padding:14px 18px;background:var(--m-surface);color:var(--m-ink);cursor:pointer;font-size:14px}
+.obj-card b{display:block;font-size:17px;font-weight:800;color:var(--m-accent)}
+.obj-card span{color:var(--m-muted)}
+.obj-card .oc-r{display:flex;flex-direction:column;align-items:flex-end;gap:2px;font-weight:800;white-space:nowrap;color:var(--m-ink)}
+#objectif{padding-bottom:48px;display:flex;flex-direction:column;gap:12px}
+.o-row2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
+.o-row3{display:grid;grid-template-columns:90px minmax(0,1fr);gap:10px}
+.o-row2>*,.o-row3>*{min-width:0}
+#objectif .settings select{width:100%;min-width:0;text-overflow:ellipsis}
+.settings input[type=number],.settings input[type=date]{font:600 15px var(--m-f-ui);color:var(--m-ink);background:var(--m-bg);border:1px solid var(--m-line);border-radius:10px;padding:9px 12px;width:100%}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.chip{border:1.5px solid var(--m-line);background:var(--m-bg);color:var(--m-muted);border-radius:999px;min-width:40px;padding:7px 10px;font:700 13px var(--m-f-ui);cursor:pointer}
+.chip.on{background:var(--m-accent);border-color:var(--m-accent);color:#fff}
+.o-calc{background:var(--m-accent-soft);border-radius:14px;padding:12px 14px;display:flex;flex-direction:column;gap:6px}
+.o-calc b{font-size:18px}
+.o-calc .o-big{font-size:26px;font-weight:800;color:var(--m-accent);line-height:1.1}
+.o-tbl{width:100%;border-collapse:separate;border-spacing:0;background:var(--m-surface);border:1px solid var(--m-line);border-radius:14px;overflow:hidden;font-size:13.5px}
+.o-tbl th{background:var(--m-bg);text-align:left;font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--m-muted);padding:8px 10px}
+.o-tbl td{padding:9px 10px;border-top:1px solid var(--m-line);vertical-align:top}
+.o-tbl tr.today td{background:var(--m-accent-soft)}
+.o-tbl tr.late td:first-child{box-shadow:inset 4px 0 0 var(--m-diff)}
+.o-tbl tr.go{cursor:pointer}
+.o-tbl .o-num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.o-st{font-weight:800;white-space:nowrap}
+.o-st.ok{color:var(--m-ok)} .o-st.late,.o-st.bad{color:var(--m-diff)} .o-st.part{color:var(--m-short)} .o-st.todo{color:var(--m-muted)}
+.o-rev{display:flex;justify-content:space-between;align-items:center;gap:10px;background:var(--m-surface);border:1px solid var(--m-line);border-left:6px solid var(--m-diff);border-radius:12px;padding:10px 12px}
+.o-rev.tj{border-left-color:var(--m-short)}
+.o-rev b{display:block}
+.o-legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12.5px;color:var(--m-muted)}
+@media (max-width:480px){.o-tbl .o-hide{display:none}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 </style>
 </head>
@@ -420,6 +451,7 @@ details.more[open]{display:flex;flex-direction:column;gap:10px}
     </header>
     <button id="autoBtn" class="auto-btn"><span class="auto-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 14.5a3.5 3.5 0 0 0 3.5-3.5V5.5a3.5 3.5 0 1 0-7 0V11a3.5 3.5 0 0 0 3.5 3.5Zm6-3.5a1 1 0 1 0-2 0 4 4 0 0 1-8 0 1 1 0 1 0-2 0 6 6 0 0 0 5 5.91V19H8.5a1 1 0 1 0 0 2h7a1 1 0 1 0 0-2H13v-2.09A6 6 0 0 0 18 11Z"/></svg></span><span class="auto-txt"><b>Réciter</b><span id="autoSub">Appuie et récite : Rihal trouve la sourate et le verset.</span></span></button>
     <button id="hifzCard" class="hifz-card"></button>
+    <button id="objCard" class="obj-card"></button>
     <div id="calibCard" class="calib">
       <div><b>Ma voix</b><span id="calibState">Pas encore étalonnée</span></div>
       <button id="calibBtn" class="btn primary">Étalonner</button>
@@ -433,10 +465,11 @@ details.more[open]{display:flex;flex-direction:column;gap:10px}
     <button id="resume" class="resume" hidden></button>
     <label class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M10.5 4a6.5 6.5 0 0 1 5.2 10.4l4.4 4.4-1.4 1.4-4.4-4.4A6.5 6.5 0 1 1 10.5 4Zm0 2a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9Z"/></svg><input id="q" type="search" placeholder="Chercher une sourate : nom, numéro…" autocomplete="off"></label>
     <div id="grid" class="grid"><p class="empty">Chargement des sourates…</p></div>
-    <p class="foot">Texte du Coran, minutage et mot à mot : quran.com. Audios : everyayah.com. Traduction du sens : Rachid Maach (QuranEnc.com). Police : Amiri Quran (licence OFL). Minutage des récitateurs ajoutés : quran-align, Quranic Universal Audio, quran-word-timings. Analyse grammaticale des mots : Quranic Arabic Corpus (version corrigée mustafa0x, licence GPL).</p>
+    <p class="foot">Texte du Coran, minutage et mot à mot : quran.com. Audios : everyayah.com. Traduction du sens : Rachid Maach (QuranEnc.com). Police : Amiri Quran (licence OFL). Minutage des récitateurs ajoutés : quran-align, Quranic Universal Audio, quran-word-timings. Analyse grammaticale des mots : Quranic Arabic Corpus (version corrigée mustafa0x, licence GPL). Découpage en pages, juz et hizb : Tanzil (licence CC BY 3.0, tanzil.net).</p>
   </section>
 
   <section id="hifz" class="view" hidden></section>
+  <section id="objectif" class="view" hidden></section>
   <section id="voix" class="view" hidden></section>
 
   <section id="surah" class="view" hidden>
@@ -469,7 +502,9 @@ details.more[open]{display:flex;flex-direction:column;gap:10px}
     </div>
   </div>
 </div>
-<script src="search.js?v=13"></script>
-<script src="app.js?v=13"></script>
+<script src="data/meta.js?v=14"></script>
+<script src="plan.js?v=14"></script>
+<script src="search.js?v=14"></script>
+<script src="app.js?v=14"></script>
 </body>
 </html>
