@@ -430,6 +430,7 @@ details.more[open]{display:flex;flex-direction:column;gap:10px}
 .obj-card{display:flex;justify-content:space-between;align-items:center;gap:12px;width:100%;text-align:left;border:1.5px solid var(--m-accent);border-radius:18px;padding:14px 18px;background:var(--m-surface);color:var(--m-ink);cursor:pointer;font-size:14px}
 .obj-card b{display:block;font-size:17px;font-weight:800;color:var(--m-accent)}
 .obj-card span{color:var(--m-muted)}
+.ar-card{text-decoration:none;border-color:var(--m-line)}.ar-card b{color:var(--m-ink)}.ar-card .oc-r{font-family:var(--m-f-ar,serif);font-size:22px}
 .obj-card .oc-r{display:flex;flex-direction:column;align-items:flex-end;gap:2px;font-weight:800;white-space:nowrap;color:var(--m-ink)}
 #objectif{padding-bottom:48px;display:flex;flex-direction:column;gap:12px}
 .o-row2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
@@ -473,6 +474,7 @@ details.more[open]{display:flex;flex-direction:column;gap:10px}
     <button id="autoBtn" class="auto-btn"><span class="auto-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 14.5a3.5 3.5 0 0 0 3.5-3.5V5.5a3.5 3.5 0 1 0-7 0V11a3.5 3.5 0 0 0 3.5 3.5Zm6-3.5a1 1 0 1 0-2 0 4 4 0 0 1-8 0 1 1 0 1 0-2 0 6 6 0 0 0 5 5.91V19H8.5a1 1 0 1 0 0 2h7a1 1 0 1 0 0-2H13v-2.09A6 6 0 0 0 18 11Z"/></svg></span><span class="auto-txt"><b>Réciter</b><span id="autoSub">Appuie et récite : Rihal trouve la sourate et le verset.</span></span></button>
     <button id="hifzCard" class="hifz-card"></button>
     <button id="objCard" class="obj-card"></button>
+    <a id="arCard" class="obj-card ar-card" href="https://claude.ai/artifact/YX2LnFDcZRM4hF4ZS3nTvh" target="_blank" rel="noopener"><span><b>Parler arabe</b><span>Méthode de Médine, tome 1 : discute à l'oral avec un professeur IA qui suit tes leçons.</span></span><span class="oc-r" lang="ar">تَكَلَّمْ</span></a>
     <div id="calibCard" class="calib">
       <div><b>Ma voix</b><span id="calibState">Pas encore étalonnée</span></div>
       <button id="calibBtn" class="btn primary">Étalonner</button>
