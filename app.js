@@ -23,13 +23,13 @@ const RECITERS = [
   { id: 103, name: "Muhammad al-Luhaidan (base quran-word-timings)", short: "al-Luhaidan", ref: "luhaidan", surah: true }
 ];
 const recInfo = id => RECITERS.find(r => r.id === id) || RECITERS[0];
-const settings = () => ({ rec: 6, multi: true, asr: false, ...store.get("settings", {}) });
+const settings = () => ({ rec: 6, multi: true, asr: true, tajweed: false, repGoal: 0, ...store.get("settings", {}) });
 const saveSettings = p => store.set("settings", { ...settings(), ...p });
 
 let chapters = [], S = null, cur = 0, ctx = null, playing = null, calibMode = false;
 let wordEls = [], veEls = [], results = [], usrBufs = [];
 let rec = null, listen = null, pendingStart = false;
-const worker = new Worker("worker.js?v=14");
+const worker = new Worker("worker.js?v=15");
 
 /* ---------- petite base locale (IndexedDB) ---------- */
 let dbp = null;
@@ -311,6 +311,7 @@ async function openSurah(id, calib) {
   cur = calibMode ? 0 : H ? (H.step === 2 ? H.link : H.from) : (last && last.s === id ? Math.min(last.v, S.v.length - 1) : 0);
   renderPages();
   markRange(); hifzBar();
+  applyTajweed(); repShow();
   updateRecChip();
   selectVerse(cur, !calibMode);
   setStatus(calibMode ? "Étape 1 sur 2 : touche le micro, puis reste silencieux 3 secondes." : H ? (H.step === -1 ? "Lis le sens des versets, puis passe à l'écoute." : H.step === 0 ? "Touche « Écouter »." : "Touche le micro quand tu es prêt.") : asrReady() ? "Touche le micro et récite : Rihal reconnaît le verset tout seul." : "Touche un mot pour choisir le verset de départ, puis le micro.");
@@ -391,10 +392,13 @@ function glyphs(w) {
   const t = w.firstChild; if (!t || !t.firstChild) return null;
   const R = t.getBoundingClientRect(); if (!R.width) return null;
   if (w._g && Math.abs(w._gw - R.width) < 0.5) return w._g;
-  const node = t.firstChild, s = node.textContent, rg = document.createRange(), out = [];
+  // le mot peut être découpé en morceaux (tajwid en couleurs) : on repère chaque caractère dans son morceau
+  const pos = [], tw = document.createTreeWalker(t, NodeFilter.SHOW_TEXT); let s = "";
+  for (let n = tw.nextNode(); n; n = tw.nextNode()) { for (let i = 0; i < n.data.length; i++) pos.push([n, i]); s += n.data; }
+  const rg = document.createRange(), out = [];
   const cl = (x) => Math.max(0, Math.min(1, x));
   for (const [a, b] of clusters(s)) {
-    rg.setStart(node, a); rg.setEnd(node, b);
+    rg.setStart(pos[a][0], pos[a][1]); const e = pos[b - 1]; rg.setEnd(e[0], e[1] + 1);
     const r = rg.getBoundingClientRect();
     let x0 = r.width ? cl((R.right - r.right) / R.width) : null, x1 = r.width ? cl((R.right - r.left) / R.width) : null;
     out.push([x0, x1]);
@@ -782,6 +786,7 @@ worker.onmessage = e => {
       results[m.i] = res; delete stash[m.i];
       mergeAsr(m.i);
       noteVerse(m.i);
+      repPass(m.i);
       markVerse(m.i);
       updateProg();
       const bad = res.items.filter(isBad).length;
@@ -1701,6 +1706,112 @@ function logFree() {
   S.t0 = Date.now();
 }
 
+/* ---------- tajwid en couleurs (texte coloré de quran.com, couleurs des mushafs de tajwid) ---------- */
+const TJ_CLASS = { ham_wasl: "silent", slnt: "silent", laam_shamsiyah: "silent", madda_normal: "madd2", madda_permissible: "madd246", madda_obligatory: "madd4", madda_necessary: "madd6", qalaqah: "qalqala", ghunnah: "ghunna", idgham_ghunnah: "ghunna", idgham_shafawi: "ghunna", ikhafa: "ikhfa", ikhafa_shafawi: "ikhfa", iqlab: "ikhfa", idgham_wo_ghunnah: "idgham", idgham_mutajanisayn: "idgham", idgham_mutaqaribayn: "idgham" };
+const TJ_LEGEND = [["madd6", "Madd 6 temps"], ["madd4", "Madd 4–5"], ["madd246", "Madd 2, 4 ou 6"], ["madd2", "Madd 2"], ["ghunna", "Ghunna"], ["ikhfa", "Ikhfâ' / iqlâb"], ["qalqala", "Qalqala"], ["idgham", "Idghâm sans ghunna"], ["silent", "Non prononcé"]];
+async function loadTajweed(id) {
+  const hit = await dbGet("tj1:" + id); if (hit) return hit;
+  try {
+    const d = await getJSON(`${API}/quran/verses/uthmani_tajweed?chapter_number=${id}`);
+    const out = {}; for (const v of d.verses || []) out[v.verse_key] = v.text_uthmani_tajweed;
+    if (Object.keys(out).length) dbPut("tj1:" + id, out);
+    return out;
+  } catch (e) { return null; }
+}
+// texte balisé d'un verset -> mots, chacun une liste de morceaux [texte, règle]
+function tjWords(html) {
+  html = html.replace(/<span class=end>[\s\S]*?<\/span>/g, "");
+  const segs = [], re = /<tajweed class=([a-z_]+)>([\s\S]*?)<\/tajweed>|<[^>]+>|([^<]+)/g; let m;
+  while ((m = re.exec(html))) { if (m[1]) segs.push([m[2], TJ_CLASS[m[1]] || ""]); else if (m[3]) segs.push([m[3], ""]); }
+  const words = [[]];
+  for (const [t, c] of segs) t.split(/(\s+)/).forEach(p => { if (!p) return; if (/^\s+$/.test(p)) { if (words[words.length - 1].length) words.push([]); } else words[words.length - 1].push([p, c]); });
+  if (!words[words.length - 1].length) words.pop();
+  return words;
+}
+const plainOf = segs => segs.map(x => x[0]).join("");
+// même mot ? (lettres de base seulement : les deux textes de quran.com peuvent écrire un signe un peu différemment)
+const sameText = (a, b) => RihalSearch.norm(a).join("") === RihalSearch.norm(b).join("");
+let tjCache = {};
+async function applyTajweed() {
+  if (!S) return;
+  const on = !!settings().tajweed && !calibMode;
+  $("tjBtn").setAttribute("aria-pressed", on ? "true" : "false");
+  const lg = $("tjLegend"); lg.hidden = !on;
+  if (on && !lg.children.length) { TJ_LEGEND.forEach(([k, t]) => { const s = el("span"); const i = el("i"); i.style.background = `var(--tj-${k})`; s.append(i, document.createTextNode(t)); lg.appendChild(s); }); lg.title = "Ce que veulent dire les couleurs"; }
+  const sid = S.id;
+  const maps = on ? await Promise.all(S.sur.map(s => tjCache[s] || (tjCache[s] = loadTajweed(s).then(d => { if (!d) delete tjCache[s]; return d; })))) : [];
+  if (!S || S.id !== sid) return;
+  if (on && maps.some(d => !d)) setStatus("Tajwid en couleurs : impossible de charger les couleurs de cette sourate (connexion internet ?).", "court");
+  const all = Object.assign({}, ...maps.filter(Boolean));
+  S.v.forEach((V, vi) => {
+    const key = `${+V.k.slice(0, 3)}:${V.n}`, html = on && all[key];
+    const tw = html ? tjWords(html) : null, ok = tw && tw.length === V.w.length;
+    V.w.forEach(([txt], wi) => {
+      const w = wordEls[vi] && wordEls[vi][wi]; if (!w) return;
+      const t = w.firstChild; w._g = null;
+      if (ok && sameText(plainOf(tw[wi]), txt)) {
+        t.textContent = "";
+        for (const [p, c] of tw[wi]) t.appendChild(c ? el("span", "tj tj-" + c, disp(p)) : document.createTextNode(disp(p)));
+      } else if (t.childNodes.length !== 1 || t.textContent !== disp(txt)) t.textContent = disp(txt);
+    });
+  });
+}
+function openTjLegend() {
+  const body = openSheet("Tajwid en couleurs");
+  body.appendChild(el("p", "fix", "Chaque couleur montre une règle à appliquer, comme dans les mushafs de tajwid. Les couleurs restent pendant que Rihal suit ta voix (le mot en cours s'éclaire)."));
+  const ex = { madd6: "Madd obligatoire (lâzim) : 6 temps.", madd4: "Madd joint (muttasil) : 4 à 5 temps.", madd246: "Madd séparé ou de fin de verset : 2, 4 ou 6 temps (al-Husary : 4).", madd2: "Madd naturel : 2 temps.", ghunna: "Ghunna : son nasal tenu 2 temps (nûn/mîm avec chadda, idghâm avec ghunna).", ikhfa: "Ikhfâ' et iqlâb : nûn caché, avec ghunna.", qalqala: "Qalqala : la lettre rebondit (ق ط ب ج د) quand elle a un soukoun.", idgham: "Idghâm sans ghunna : la lettre se fond dans la suivante.", silent: "Non prononcé : hamzat wasl, lâm shamsiyya, lettre muette." };
+  TJ_LEGEND.forEach(([k, t]) => { const r = el("div", "vrow"); const l = el("span"); const b = el("b", "tj-" + k, t); l.appendChild(b); l.appendChild(el("span", "h-sub", " · " + ex[k])); r.appendChild(l); body.appendChild(r); });
+  body.appendChild(el("p", "credit", "Texte coloré : quran.com (règles de tajwid de la lecture de Hafs)."));
+}
+
+/* ---------- compteur de répétitions ---------- */
+// Il compte tout seul chaque fois que tu récites la sourate (ou ta portion de hifz) jusqu'au bout ; tu peux aussi
+// ajouter ou retirer une répétition à la main. Le compteur repart de zéro chaque jour, le total est gardé.
+const repKey = () => !S ? null : H ? `${S.id}:${H.from + 1}-${H.to + 1}` : String(S.id);
+function repGet(k) { const R = store.get("reps", {}), e = R[k] || { d: dstr(), n: 0, tot: 0 }; if (e.d !== dstr()) { e.d = dstr(); e.n = 0; } return e; }
+function repSet(k, e) { const R = store.get("reps", {}); R[k] = e; store.set("reps", R); }
+function repShow(bump) {
+  const k = repKey(), b = $("repBtn"); if (!k || calibMode) { b.hidden = true; return; }
+  b.hidden = false; const e = repGet(k), goal = settings().repGoal || 0;
+  $("repN").textContent = goal ? `${e.n}/${goal}` : String(e.n);
+  if (bump) { b.classList.remove("bump"); void b.offsetWidth; b.classList.add("bump"); }
+}
+function repAdd(d) { const k = repKey(); if (!k) return 0; const e = repGet(k); e.n = Math.max(0, e.n + d); e.tot = Math.max(0, (e.tot || 0) + d); repSet(k, e); repShow(d > 0); return e.n; }
+// un verset vient d'être corrigé : la récitation est-elle allée jusqu'au bout ?
+function repPass(vi) {
+  if (!S || !S.id || calibMode) return;
+  const first = H ? Math.min(H.link, H.from) : 0, last = H ? H.to : S.v.length - 1;
+  S.pass = S.pass || new Set(); S.pass.add(vi);
+  if (vi !== last) return;
+  const from = Math.min(...S.pass), n = last - from + 1;
+  // il faut avoir récité au moins les deux tiers des versets depuis l'endroit où il a commencé ce passage
+  if (S.pass.size >= Math.max(1, Math.ceil(0.66 * n)) && (from <= first || n >= 3)) {
+    const c = repAdd(1), goal = settings().repGoal || 0;
+    setTimeout(() => setStatus(goal && c >= goal ? `${c} répétitions sur ${goal} : objectif atteint ✓` : `Récitée ${c} fois aujourd'hui ✓${goal ? ` (objectif : ${goal})` : ""}`, "ok"), 1500);
+  }
+  S.pass = new Set();
+}
+function openRep() {
+  const k = repKey(); if (!k) return;
+  const body = openSheet(H ? `Répétitions · v. ${H.from + 1}–${H.to + 1}` : `Répétitions · ${S.c.n}`);
+  const draw = () => {
+    body.textContent = "";
+    const e = repGet(k), goal = settings().repGoal || 0;
+    body.appendChild(el("div", "rep-big", goal ? `${e.n} / ${goal}` : String(e.n)));
+    body.appendChild(el("p", "rep-sub", `fois aujourd'hui · ${e.tot || 0} au total`));
+    const a = el("div", "rep-acts");
+    const m = el("button", "btn", "−1"), p = el("button", "btn primary", "+1"), z = el("button", "btn", "0");
+    m.onclick = () => { repAdd(-1); draw(); }; p.onclick = () => { repAdd(1); draw(); };
+    z.onclick = () => { const x = repGet(k); x.tot = Math.max(0, (x.tot || 0) - x.n); x.n = 0; repSet(k, x); repShow(); draw(); };
+    a.append(m, p, z); body.appendChild(a);
+    const lab = el("div", "field"); lab.appendChild(el("span", "rep-sub", "Objectif de répétitions"));
+    const ch = el("div", "chips"); [0, 3, 5, 7, 10, 20, 40].forEach(n => { const c = el("button", "chip" + (goal === n ? " on" : ""), n ? String(n) : "aucun"); c.onclick = () => { saveSettings({ repGoal: n }); repShow(); draw(); }; ch.appendChild(c); });
+    lab.appendChild(ch); body.appendChild(lab);
+    body.appendChild(el("p", "h-note", "Rihal compte tout seul chaque fois que tu récites " + (H ? "ta portion" : "la sourate") + " jusqu'au dernier verset (en ayant récité au moins les deux tiers du passage). Tu peux aussi ajouter une répétition à la main, par exemple quand tu récites sans le micro."));
+  };
+  draw();
+}
+
 /* ---------- objectif : plan de mémorisation (ou de révision) + tableau de suivi ---------- */
 // Tu choisis une portion (juz, hizb, sourates, pages, tout le Coran) et une durée : Rihal calcule les pages à faire par
 // jour, par semaine, par mois, et les répartit jour par jour. Le suivi se remplit tout seul avec tes récitations :
@@ -1971,7 +2082,7 @@ const asrReady = () => AS.state === "ready";
 const awCache = new Map(); // "sourate:verset" -> mots du verset tels que le modèle les connaît
 function asrInit() {
   if (AS.w) return;
-  try { AS.w = new Worker("reco.js?v=14", { type: "module" }); }
+  try { AS.w = new Worker("reco.js?v=15", { type: "module" }); }
   catch (e) { AS.state = "error"; AS.err = "ce navigateur ne permet pas la reconnaissance vocale"; asrUi(); return; }
   AS.state = "loading"; AS.loaded = 0; AS.total = 0; AS.step = ""; asrUi();
   // le son part directement du fil d'analyse vers la reconnaissance, sans passer par l'écran
@@ -2076,6 +2187,9 @@ $("autoBtn").addEventListener("click", startAuto);
 $("listen").addEventListener("click", () => listen ? stopListen() : (S && playFrom(H ? (cur >= H.from && cur <= H.to ? cur : H.from) : cur)));
 $("report").addEventListener("click", openReport);
 $("meanBtn").addEventListener("click", () => openMeaning(cur));
+$("tjBtn").addEventListener("click", () => { saveSettings({ tajweed: !settings().tajweed }); applyTajweed(); });
+$("tjLegend").addEventListener("click", openTjLegend);
+$("repBtn").addEventListener("click", openRep);
 $("restart").addEventListener("click", () => { if (rec) worker.postMessage({ t: "restart" }); });
 $("recBtn").addEventListener("click", openRecPicker);
 $("recSel").addEventListener("change", e => { saveSettings({ rec: +e.target.value }); });
@@ -2085,6 +2199,8 @@ $("sheet").addEventListener("click", e => { if (e.target === $("sheet")) closeSh
 document.addEventListener("keydown", e => { if (e.key === "Escape") closeSheet(); });
 window.addEventListener("hashchange", route);
 
+// v15 : la reconnaissance (et la mesure des madds sur ta voix) sert à tout : on l'active pour tout le monde, une fois
+if (!store.get("asrV15", false)) { store.set("asrV15", true); saveSettings({ asr: true }); }
 if (settings().asr || window.__RIHAL_ORT_URL) asrInit(); else asrUi();
 loadChapters().then(c => {
   chapters = c || COUNTS.map((n, i) => ({ id: i + 1, n: "Sourate " + (i + 1), a: "", fr: "", c: n }));

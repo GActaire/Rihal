@@ -6,7 +6,7 @@
 // l'applique : madd naturel 2, madd joint et séparé 4, madd obligatoire 6, fin de verset 2/4/6, ghunna 2.
 // On ne signale un écart que s'il est net ET que l'alignement autour est sûr : dans le doute, on ne dit rien.
 import { TOKENS, BLANK_ID } from "./tilawa/recitation/tokens.js";
-import { GMAP, NG } from "./voix.js?v=14";
+import { GMAP, NG } from "./voix.js?v=15";
 
 const NV = TOKENS.length;
 const VOW = "َُِ";

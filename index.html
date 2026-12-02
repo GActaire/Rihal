@@ -405,6 +405,27 @@ details.more[open]{display:flex;flex-direction:column;gap:10px}
 .vr-dots i{width:9px;height:9px;border-radius:50%}
 .d-ok{background:var(--m-ok)} .d-court{background:var(--m-short)} .d-long{background:var(--m-long)} .d-diff{background:var(--m-diff)}
 @media (max-width:480px){.rule-row{grid-template-columns:1fr 60px 40px}.beat-row{grid-template-columns:64px 1fr auto}}
+/* v15 : tajwid en couleurs (couleurs des mushafs de tajwid, type Dar al-Maʿrifa) + compteur de répétitions */
+:root{--tj-madd6:#a1001c;--tj-madd4:#e0101f;--tj-madd246:#f26a00;--tj-madd2:#c98200;--tj-ghunna:#169a3a;--tj-ikhfa:#5ba33b;--tj-qalqala:#1565c0;--tj-silent:#9aa3a0;--tj-idgham:#7a8480}
+@media (prefers-color-scheme: dark){:root{--tj-madd6:#ff6b80;--tj-madd4:#ff5a5a;--tj-madd246:#ff9a3d;--tj-madd2:#f0c040;--tj-ghunna:#4fd27a;--tj-ikhfa:#9ad46a;--tj-qalqala:#6aa8ff;--tj-silent:#6f7a76;--tj-idgham:#8c9692}}
+.tj-madd6{color:var(--tj-madd6)} .tj-madd4{color:var(--tj-madd4)} .tj-madd246{color:var(--tj-madd246)} .tj-madd2{color:var(--tj-madd2)}
+.tj-ghunna{color:var(--tj-ghunna)} .tj-ikhfa{color:var(--tj-ikhfa)} .tj-qalqala{color:var(--tj-qalqala)} .tj-silent{color:var(--tj-silent)} .tj-idgham{color:var(--tj-idgham)}
+.w.on .t .tj{color:transparent}
+.pages.masked .tj{color:inherit}
+.w.done .t .tj{opacity:.9}
+.mean-btn[aria-pressed=true]{background:var(--m-accent);border-color:var(--m-accent);color:#fff}
+.mean-btn[aria-pressed=true] svg{color:#fff}
+.rep-btn b{font-size:15px;font-variant-numeric:tabular-nums;min-width:1ch}
+.rep-btn.bump{animation:rbump .6s ease}
+@keyframes rbump{40%{transform:scale(1.18);background:var(--m-accent-soft)}}
+.tj-legend{display:flex;flex-wrap:wrap;gap:6px 12px;justify-content:center;font-size:12.5px;font-weight:700;background:var(--m-surface);border:1px solid var(--m-line);border-radius:14px;padding:8px 12px;margin-bottom:10px;cursor:pointer}
+.tj-legend span{display:inline-flex;align-items:center;gap:5px}
+.tj-legend i{width:12px;height:12px;border-radius:4px;display:inline-block}
+.rep-big{font-size:64px;font-weight:800;text-align:center;color:var(--m-accent);line-height:1;font-variant-numeric:tabular-nums}
+.rep-sub{text-align:center;color:var(--m-muted);font-weight:600}
+.rep-acts{display:grid;grid-template-columns:1fr 2fr 1fr;gap:10px}
+.rep-acts .btn{font-size:18px;padding:14px}
+@media (max-width:480px){.tj-btn span{display:none}.tj-btn{padding:0 9px}.bar-prog{display:none}}
 /* v14 : objectif (plan de mémorisation, tableau de suivi) */
 .obj-card{display:flex;justify-content:space-between;align-items:center;gap:12px;width:100%;text-align:left;border:1.5px solid var(--m-accent);border-radius:18px;padding:14px 18px;background:var(--m-surface);color:var(--m-ink);cursor:pointer;font-size:14px}
 .obj-card b{display:block;font-size:17px;font-weight:800;color:var(--m-accent)}
@@ -476,10 +497,11 @@ details.more[open]{display:flex;flex-direction:column;gap:10px}
     <header class="bar">
       <button id="back" class="icon-btn" aria-label="Toutes les sourates"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M15.4 5.4 14 4l-8 8 8 8 1.4-1.4L8.8 12z"/></svg></button>
       <div class="bar-title"><span id="sName"></span><span id="sAr" class="ar-name"></span></div>
-      <span class="bar-r"><button id="meanBtn" class="mean-btn" aria-label="Sens du verset"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5a.5.5 0 0 0 0 1H20v2H6.5A2.5 2.5 0 0 1 4 18.5v-13ZM9 7v2h7V7H9Zm0 4v2h5v-2H9Z"/></svg><span>Sens</span></button><span id="sProg" class="bar-prog"></span></span>
+      <span class="bar-r"><button id="repBtn" class="mean-btn rep-btn" aria-label="Compteur de répétitions"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M7 7h10v3l4-4-4-4v3H5v6h2V7Zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4Z"/></svg><b id="repN">0</b></button><button id="tjBtn" class="mean-btn tj-btn" aria-label="Tajwid en couleurs" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 3a9 9 0 0 0 0 18c.8 0 1.5-.7 1.5-1.5 0-.4-.1-.7-.4-1-.2-.3-.4-.6-.4-1 0-.8.7-1.5 1.5-1.5H16a5 5 0 0 0 5-5c0-4.4-4-8-9-8Zm-5.5 9a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3Zm3-4a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3Zm5 0a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3Zm3 4a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3Z"/></svg><span>Tajwid</span></button><button id="meanBtn" class="mean-btn" aria-label="Sens du verset"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5a.5.5 0 0 0 0 1H20v2H6.5A2.5 2.5 0 0 1 4 18.5v-13ZM9 7v2h7V7H9Zm0 4v2h5v-2H9Z"/></svg><span>Sens</span></button><span id="sProg" class="bar-prog"></span></span>
     </header>
     <div id="calibBanner" class="calib-banner" hidden><b>Étalonnage en 2 étapes.</b> 1. Reste silencieux 3 secondes : l'application mesure le bruit autour de toi. 2. Récite Al-Fatiha puis Al-Kawthar, calmement, comme tu penses qu'elles doivent être récitées : elle apprend ton timbre, ton rythme et ta façon de tenir chaque type de madd. À la fin, tu reçois un rapport complet.</div>
     <div id="hifzBar" class="hifz-bar" hidden></div>
+    <div id="tjLegend" class="tj-legend" hidden></div>
     <div id="pages" class="pages"></div>
   </section>
 
@@ -502,9 +524,9 @@ details.more[open]{display:flex;flex-direction:column;gap:10px}
     </div>
   </div>
 </div>
-<script src="data/meta.js?v=14"></script>
-<script src="plan.js?v=14"></script>
-<script src="search.js?v=14"></script>
-<script src="app.js?v=14"></script>
+<script src="data/meta.js?v=15"></script>
+<script src="plan.js?v=15"></script>
+<script src="search.js?v=15"></script>
+<script src="app.js?v=15"></script>
 </body>
 </html>
