@@ -1,8 +1,8 @@
 // Rihal — fonctionne hors ligne une fois ouvert
-const CACHE = "rihal-v20";
+const CACHE = "rihal-v21";
 const MODELS = "rihal-models-v1"; // modèle de reconnaissance (géré par reco.js) + moteur onnxruntime
 const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.24.2/";
-const SHELL = ["./", "index.html", "app.js?v=17", "worker.js?v=17", "engine.js?v=17", "search.js?v=17", "reco.js?v=17", "voix.js?v=17", "duree.js?v=17", "plan.js?v=17", "data/meta.js?v=17", "manifest.json", "favicon.svg", "logo192.png", "logo512.png", "fonts/AmiriQuran.woff", "parler-arabe.html"];
+const SHELL = ["./", "index.html", "app.js?v=18", "worker.js?v=18", "engine.js?v=18", "search.js?v=18", "reco.js?v=18", "voix.js?v=18", "duree.js?v=18", "analyse.js?v=18", "plan.js?v=18", "data/meta.js?v=18", "manifest.json", "favicon.svg", "logo192.png", "logo512.png", "fonts/AmiriQuran.woff", "parler-arabe.html"];
 self.addEventListener("install", e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).catch(() => {})); self.skipWaiting(); });
 self.addEventListener("activate", e => {
   // on garde le modèle ; l'ancien modèle (v7, transformers) et les anciennes versions sont supprimés pour libérer de la place

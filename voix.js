@@ -275,7 +275,8 @@ export const saveAdapter = ad => tx(AD, "readwrite", s => s.put(ad, "voix"));
 export const loadAdapter = () => tx(AD, "readonly", s => s.get("voix"));
 
 /* ---------- diagnostic : quel mot, quelle lettre, quelle voyelle ---------- */
-const stemOf = t => { let b = t; while (b && VOWELS.includes(b[b.length - 1])) b = b.slice(0, -1); return b; };
+// ڇ marque la qalqala d'une lettre sans voyelle (قڇ = ق avec soukoun qui rebondit) : pour comparer, c'est un soukoun
+const stemOf = t => { let b = t.replace(/ڇ/g, ""); while (b && VOWELS.includes(b[b.length - 1])) b = b.slice(0, -1); return b; };
 const vowelOf = t => VOWELS.includes(t[t.length - 1]) ? t[t.length - 1] : "";
 // alignement entendu / attendu (une voyelle changée coûte moins qu'une lettre changée : l'alignement reste juste)
 function alignUnits(h, e) {
@@ -323,7 +324,7 @@ export function diagnose(lp, T, units, { margin = 2.3, letterMargin = 3.2 } = {}
       // (une lettre bien reconnue à 2 ou 3 unités près suffit : un mot changé a plusieurs lettres changées d'affilée)
       const anc = (d, n) => { for (let q = 1; q <= n; q++) if (same(ops[k + d * q] || [-1, -1])) return true; return false; };
       if (vowel ? !(anc(-1, 2) && anc(1, 2)) : !(anc(-1, 3) || anc(1, 3))) continue;
-      out.push({ w: units.word[ej], kind: vowel ? "voyelle" : "lettre", heard: th, expected: te, letter: stemOf(te).slice(-1), from: vowelOf(te), to: vowelOf(th), sure: +c.toFixed(1), u: ej });
+      out.push({ w: units.word[ej], kind: vowel ? "voyelle" : "lettre", heard: th, expected: te, letter: stemOf(te).slice(-1), from: vowelOf(te), to: vowelOf(th), sure: +c.toFixed(1), u: ej, ...(te.includes("ڇ") ? { qalqala: true } : {}) });
     } else if (ej >= 0) {
       out.push({ w: units.word[ej], kind: "oubli", expected: TOKENS[exp[ej]], u: ej, weak: true });
     } else {

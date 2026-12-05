@@ -29,7 +29,7 @@ const saveSettings = p => store.set("settings", { ...settings(), ...p });
 let chapters = [], S = null, cur = 0, ctx = null, playing = null, calibMode = false;
 let wordEls = [], veEls = [], results = [], usrBufs = [];
 let rec = null, listen = null, pendingStart = false;
-const worker = new Worker("worker.js?v=17");
+const worker = new Worker("worker.js?v=18");
 
 /* ---------- petite base locale (IndexedDB) ---------- */
 let dbp = null;
@@ -372,7 +372,7 @@ function selectVerse(vi, scroll) {
 
 function updateProg() {
   if (!S) return;
-  const n = results.filter(Boolean).length;
+  const n = results.filter(r => r && !r.stub).length;
   $("sProg").textContent = n ? `${n}/${S.v.length} récités` : `verset ${cur + 1}/${S.v.length}`;
 }
 function setStatus(t, kind) { const s = $("status"); s.textContent = t; s.className = "status-line" + (kind ? " k-" + kind : ""); }
@@ -665,7 +665,7 @@ function onRecoPos(m) {
 }
 function suggestSurah(s, a) {
   const b = $("suggest");
-  b.textContent = `Tu récites ${surName(s)}, verset ${a} ? Y aller`;
+  b.textContent = rec && rec.slipAt && Date.now() - rec.slipAt < 20000 ? `Tu es parti sur ${surName(s)}, verset ${a}, qui ressemble. Y aller quand même ?` : `Tu récites ${surName(s)}, verset ${a} ? Y aller`;
   b.hidden = false;
   b.onclick = () => { b.hidden = true; stopRec(); store.set("last", { s, v: a - 1 }); pendingStart = true; location.hash = "s" + s; };
 }
@@ -739,8 +739,9 @@ worker.onmessage = e => {
       else setStatus(m.w ? `Reprise au mot touché, verset ${S.v[m.i].n}.` : `On reprend le verset ${S.v[m.i].n} depuis le début.`, "ok");
       break;
     case "skipped":
-      setStatus(`Tu es passé au verset ${S.v[m.to].n} : je te suis.`, "ok");
       if (rec) rec.vi = m.to;
+      // (avec la reconnaissance vocale, c'est elle qui juge les versets sautés : elle sait ce qui a été dit)
+      if (!calibMode && !asrReady()) markSkipped(m.from, m.to - 1); else setStatus(`Tu es passé au verset ${S.v[m.to].n} : je te suis.`, "ok");
       break;
     case "caught":
       setStatus(`Verset ${S.v[m.i].n} : je te suis.`, "ok");
@@ -784,12 +785,13 @@ worker.onmessage = e => {
       res.recName = recInfo(settings().rec).short;
       res.base = res.items.map(x => ({ ...x }));
       results[m.i] = res; delete stash[m.i];
+      if (asrDiag[m.i]) asrDiag[m.i].words = asrDiag[m.i].words.filter(z => !z.items.some(i => i.kind === "verset-saute")); // il l'a récité
       mergeAsr(m.i);
       noteVerse(m.i);
       repPass(m.i);
       markVerse(m.i);
       updateProg();
-      const bad = res.items.filter(isBad).length;
+      const bad = countBad(res.items);
       if (rec && bad && !calibMode && !(H && H.step === 2)) setStatus(`Verset ${S.v[m.i].n} : ${bad} correction${bad > 1 ? "s" : ""}. Touche son numéro pour voir.`, "court");
       if (!calibMode && !H && results.every(Boolean)) { const d = store.get("done", {}); d[S.id] = 1; store.set("done", d); }
       break;
@@ -811,6 +813,9 @@ worker.onmessage = e => {
 
 /* ---------- corrections ---------- */
 const isBad = i => i.kind === "court" || i.kind === "long" || i.kind === "diff";
+// (suite d'un écart qui couvre plusieurs mots — fin changée, mots dans le désordre — : marquée, mais comptée une fois)
+const isCont = i => !!(i.asr && i.asr.items[0] && i.asr.items[0].cont);
+const countBad = items => items.filter(i => isBad(i) && !isCont(i)).length;
 // le texte de quran.com écrit le tanwin « ouvert » avec un signe que la police du mushaf ne dessine pas : on prend son équivalent
 const disp = t => (t || "").replace(/ٞ/g, "ࣱ");
 const wordText = (vi, w) => (S && S.v[vi] && S.v[vi].w[w]) ? disp(S.v[vi].w[w][0]) : "";
@@ -860,7 +865,13 @@ const RULE = {
   diff: ["Passage différent", "Ta voix ne correspond pas au texte à cet endroit : un mot sauté, changé, ou une hésitation."],
   asr: ["Prononciation", "La reconnaissance a comparé chaque lettre et chaque voyelle que tu as dites au texte du Coran. Elle ne signale un écart que lorsqu'elle est nettement sûre d'elle."]
 };
-const rule = it => RULE[it.type] || RULE.gen;
+const rule = it => it.asr ? asrRule(it.asr) : RULE[it.type] || RULE.gen;
+function asrRule(z) {
+  if (isMemoZ(z)) return ["Mémorisation", "La reconnaissance a suivi ta récitation mot à mot et l'a comparée au texte : mot, passage ou verset oublié, changé, dans le désordre, ou pris d'un verset qui ressemble (mutashâbihât)."];
+  if (z.items.some(i => i.kind === "arret" || i.kind === "coupure")) return ["Arrêts (waqf)", "Le silence entre les mots est mesuré sur ta voix, puis jugé avec les signes d'arrêt du mushaf (ۘ arrêt obligatoire, لا arrêt déconseillé) et la nature des mots (on ne s'arrête pas juste après une préposition ou une particule pour reprendre au mot suivant)."];
+  if (z.items.some(i => ["idgham", "ikhfa", "iqlab", "izhar", "lam", "wasl", "chadda"].includes(i.kind) || i.qalqala)) return ["Tajwid", RULE.asr[1]];
+  return RULE.asr;
+}
 function headline(it) {
   if (it.asr) return asrHead(it.asr);
   if (it.kind === "diff") return "Mot à revoir";
@@ -1146,11 +1157,11 @@ function openVerse(vi) {
   const res = results[vi];
   const body = openSheet(`Verset ${S.v[vi].n}`);
   if (!res) { body.appendChild(el("p", "empty", "Ce verset n'a pas encore été récité.")); return; }
-  const bad = res.items.filter(isBad), good = res.items.filter(i => i.kind === "ok");
+  const bad = res.items.filter(isBad), good = res.items.filter(i => i.kind === "ok"), nb = countBad(res.items);
   const mc = maddCounts(res.items);
-  const sc = el("div", "score " + (bad.length ? "warn" : "good"));
+  const sc = el("div", "score " + (nb ? "warn" : "good"));
   const top = el("div", "score-top");
-  const t = el("div"); t.appendChild(el("div", "score-main", bad.length ? `${bad.length} point${bad.length > 1 ? "s" : ""} à corriger` : "Rien à corriger ✓"));
+  const t = el("div"); t.appendChild(el("div", "score-main", nb ? `${nb} point${nb > 1 ? "s" : ""} à corriger` : "Rien à corriger ✓"));
   if (mc.all) t.appendChild(el("div", "score-sub", `${mc.ok} madd sur ${mc.all} bien tenu${mc.ok > 1 ? "s" : ""} · ${res.voice ? "mesuré sur ta voix, à ton rythme (règles d'al-Husary)" : `comparé à ${res.nRefs > 1 ? res.nRefs + " récitateurs" : res.recName}, à ton rythme`}`));
   top.appendChild(t);
   if (mc.all) top.appendChild(ring(mc.ok / mc.all));
@@ -1158,7 +1169,8 @@ function openVerse(vi) {
   const jump = it => { const c = document.getElementById("it-" + vi + "-" + it.mi + "-" + it.w); if (c) { c.scrollIntoView({ block: "start", behavior: "smooth" }); c.classList.add("flash"); setTimeout(() => c.classList.remove("flash"), 900); } };
   body.appendChild(versePreview(vi, res, jump));
   body.appendChild(legend());
-  bad.forEach((it, i) => body.appendChild(card(vi, it, i + 1, res)));
+  // (un écart qui couvre plusieurs mots — fin changée, mots dans le désordre — n'a qu'une fiche, sur son premier mot)
+  bad.forEach((it, i) => { if (!(it.asr && it.asr.items[0] && it.asr.items[0].cont)) body.appendChild(card(vi, it, i + 1, res)); });
   if (good.length) {
     const d = el("details", "oklist"); d.appendChild(el("summary", null, `Voir les ${good.length} madd bien tenu${good.length > 1 ? "s" : ""}`));
     good.forEach(it => d.appendChild(card(vi, it, "✓", res)));
@@ -1177,14 +1189,15 @@ function ring(f) {
 function openReport() {
   if (!S) return;
   const body = openSheet(`Bilan · ${S.c.n}`);
-  const done = results.map((r, i) => [r, i]).filter(([r]) => r);
+  const done = results.map((r, i) => [r, i]).filter(([r]) => r && (!r.stub || r.items.length));
   if (!done.length) { body.appendChild(el("p", "empty", "Récite au moins un verset pour voir ton bilan.")); return; }
   const all = done.flatMap(([r]) => r.items);
-  const totBad = all.filter(isBad).length, mc = maddCounts(all);
+  const totBad = countBad(all), mc = maddCounts(all);
   const sc = el("div", "score " + (totBad ? "warn" : "good"));
   const top = el("div", "score-top"), t = el("div");
   t.appendChild(el("div", "score-main", totBad ? `${totBad} point${totBad > 1 ? "s" : ""} à corriger` : "Aucune erreur ✓"));
-  t.appendChild(el("div", "score-sub", `${done.length} verset${done.length > 1 ? "s" : ""} récité${done.length > 1 ? "s" : ""}${mc.all ? ` · ${mc.ok} madd sur ${mc.all} justes` : ""}`));
+  const recited = done.filter(([r]) => !r.stub).length;
+  t.appendChild(el("div", "score-sub", `${recited} verset${recited > 1 ? "s" : ""} récité${recited > 1 ? "s" : ""}${mc.all ? ` · ${mc.ok} madd sur ${mc.all} justes` : ""}`));
   top.appendChild(t); if (mc.all) top.appendChild(ring(mc.ok / mc.all));
   sc.appendChild(top); body.appendChild(sc);
   // par règle : où sont tes points faibles
@@ -1204,15 +1217,22 @@ function openReport() {
     if (g !== "extra" && badN >= 2 && badN / its.length > worst) { worst = badN / its.length; tip = sh >= lg ? `Tu raccourcis souvent les ${lab.toLowerCase().replace(/ \(.*/, "")} : prends le temps de compter.` : `Tu allonges souvent les ${lab.toLowerCase().replace(/ \(.*/, "")} : garde un rythme régulier.`; }
   });
   if (box.children.length) { body.appendChild(el("h3", "sub-h", "Par règle")); body.appendChild(box); }
-  const diffN = all.filter(i => i.kind === "diff").length;
-  if (diffN) tip = (tip ? tip + " " : "") + `${diffN} passage${diffN > 1 ? "s" : ""} à revoir (mot sauté ou hésitation).`;
+  const kinds = errorKinds(all);
+  if (kinds.length) {
+    body.appendChild(el("h3", "sub-h", "Par type d'erreur"));
+    const kb = el("div", "rules");
+    kinds.forEach(([lab, n]) => { const r = el("div", "rule-row"); r.appendChild(el("span", "rr-lab", lab)); const bar = el("div", "rr-bar"); const f = el("i", "rr-court"); f.style.flex = n; bar.appendChild(f); const rest = el("i"); rest.style.flex = Math.max(0, kinds[0][1] - n); bar.appendChild(rest); r.appendChild(bar); r.appendChild(el("span", "rr-n", String(n))); kb.appendChild(r); });
+    body.appendChild(kb);
+    const [lab, n] = kinds[0];
+    if (n >= 2) tip = (tip ? tip + " " : "") + `Ce qui revient le plus : ${lab.toLowerCase()} (${n} fois).` + (KIND_TIP[lab] ? " " + KIND_TIP[lab] : "");
+  }
   if (tip) body.appendChild(el("p", "h-tip", tip));
   body.appendChild(el("h3", "sub-h", "Verset par verset"));
   done.forEach(([r, i]) => {
-    const n = r.items.filter(isBad).length;
+    const n = countBad(r.items);
     const b = el("button", "vrow");
     const l = el("span", "vr-l"); l.appendChild(el("b", null, `Verset ${S.v[i].n}`));
-    const dt = el("span", "vr-dots"); r.items.filter(x => x.kind !== "nf").forEach(x => dt.appendChild(el("i", "d-" + x.kind)));
+    const dt = el("span", "vr-dots"); r.items.filter(x => x.kind !== "nf" && !isCont(x)).forEach(x => dt.appendChild(el("i", "d-" + x.kind)));
     l.appendChild(dt); b.appendChild(l);
     b.appendChild(el("span", "pill " + (n ? "warn" : "ok"), n ? `${n} à corriger` : "✓ Bien"));
     b.onclick = () => openVerse(i);
@@ -1220,6 +1240,36 @@ function openReport() {
   });
 }
 
+// genre de chaque correction, pour le bilan
+const KIND_GROUPS = [
+  ["Glissements vers un verset qui ressemble", z => z.items.some(i => i.kind === "glisse" || i.kind === "mutashabih")],
+  ["Versets sautés", z => z.items.some(i => i.kind === "verset-saute")],
+  ["Débuts et fins de versets", z => z.items.some(i => ["fin", "fin-oubliee", "debut-oublie"].includes(i.kind) || i.kind === "change" && i.start || i.part)],
+  ["Mots oubliés, ajoutés ou changés", z => !!z.alt || z.items.some(i => ["oubli", "change", "ajout", "ordre"].includes(i.kind))],
+  ["Petits mots de liaison (وَ، فَ…)", z => z.items.some(i => i.kind === "lettre" && i.missing && i.start)],
+  ["Voyelles (harakât)", z => z.items.some(i => i.kind === "voyelle")],
+  ["Lettres qui se ressemblent ou avalées", z => z.items.some(i => i.kind === "lettre" || i.kind === "hamza")],
+  ["Tajwid : idghâm, ikhfâ', iqlâb, lâm solaire, chadda", z => z.items.some(i => ["idgham", "ikhfa", "iqlab", "izhar", "lam", "wasl", "chadda"].includes(i.kind))],
+  ["Arrêts mal placés", z => z.items.some(i => i.kind === "arret" || i.kind === "coupure")]
+];
+const KIND_TIP = {
+  "Glissements vers un verset qui ressemble": "Relis côte à côte les versets qui se ressemblent et note ce qui les distingue.",
+  "Débuts et fins de versets": "Travaille les jonctions : la fin d'un verset avec le début du suivant, d'affilée.",
+  "Petits mots de liaison (وَ، فَ…)": "Regarde bien le début de chaque mot : un وَ ou un فَ change le sens.",
+  "Lettres qui se ressemblent ou avalées": "Touche un mot marqué pour voir comment placer la lettre.",
+  "Arrêts mal placés": "Arrête-toi aux signes d'arrêt ou en fin de verset, et reprends un peu avant si tu as dû couper."
+};
+function errorKinds(items) {
+  const cnt = new Map();
+  for (const it of items) {
+    if (!isBad(it) || !it.asr || isCont(it)) continue;
+    const g = KIND_GROUPS.find(([, f]) => f(it.asr));
+    if (g) cnt.set(g[0], (cnt.get(g[0]) || 0) + 1);
+  }
+  const madd = items.filter(it => it.kind === "court" || it.kind === "long").length;
+  if (madd) cnt.set("Durées (madd, ghunna)", madd);
+  return [...cnt].sort((a, b) => b[1] - a[1]);
+}
 function showCalib(m) {
   const body = openSheet(m.ok ? "Ta voix est étalonnée" : "Étalonnage incomplet");
   if (!m.ok) {
@@ -1644,14 +1694,14 @@ function resetRange() {
 }
 function rangeStats() {
   let madd = 0, diff = 0, done = 0, n = 0;
-  for (let vi = Math.min(H.link, H.from); vi <= H.to; vi++) { n++; const r = results[vi]; if (!r) continue; done++; r.items.forEach(it => { if (it.kind === "diff") diff++; else if (it.kind === "court" || it.kind === "long") madd++; }); }
+  for (let vi = Math.min(H.link, H.from); vi <= H.to; vi++) { n++; const r = results[vi]; if (!r || r.stub && !r.items.length) continue; if (!r.stub) done++; r.items.forEach(it => { if (isCont(it)) return; if (isMemo(it)) diff++; else if (isBad(it)) madd++; }); }
   return { madd, diff, done, n };
 }
 // versets où il a eu besoin d'un indice ou a hésité : on les lui signale à la prochaine révision
 function weakVerses() {
   const set = new Set();
   H.hints.forEach(k => { const vi = +k.split(":")[0]; if (S.v[vi]) set.add(S.v[vi].n); });
-  for (let vi = Math.min(H.link, H.from); vi <= H.to; vi++) { const r = results[vi]; if (r && r.items.some(it => it.kind === "diff")) set.add(S.v[vi].n); }
+  for (let vi = Math.min(H.link, H.from); vi <= H.to; vi++) { const r = results[vi]; if (r && r.items.some(isMemo)) set.add(S.v[vi].n); }
   return [...set].sort((a, b) => a - b);
 }
 function logEntry(e) { const h = hz(); h.log.push({ t: Date.now(), ...e }); saveHz(h); }
@@ -1673,7 +1723,7 @@ function hifzFinished() {
   const body = openSheet("Comment ça s'est passé ?");
   const sc = el("div", "score " + (sug >= 2 ? "good" : "warn"));
   sc.appendChild(el("div", "score-main", `${r.done}/${r.n} versets récités de mémoire`));
-  const bits = [hints ? `${hints} indice${hints > 1 ? "s" : ""}` : "aucun indice", r.diff ? `${r.diff} passage${r.diff > 1 ? "s" : ""} hésitant${r.diff > 1 ? "s" : ""} ou sauté${r.diff > 1 ? "s" : ""}` : "aucun passage sauté", r.madd ? `${r.madd} madd à corriger` : "madds bien tenus"];
+  const bits = [hints ? `${hints} indice${hints > 1 ? "s" : ""}` : "aucun indice", r.diff ? `${r.diff} erreur${r.diff > 1 ? "s" : ""} de mémoire (mot, passage ou verset oublié, changé ou mélangé)` : "aucune erreur de mémoire", r.madd ? `${r.madd} point${r.madd > 1 ? "s" : ""} de tajwid ou de prononciation` : "tajwid soigné"];
   sc.appendChild(el("div", "score-sub", bits.join(" · ")));
   body.appendChild(sc);
   body.appendChild(el("p", "fix", `Note ta récitation honnêtement : Rihal s'en sert pour choisir le jour de la prochaine révision. Suggestion : « ${GRADES[sug][0]} ».`));
@@ -1698,10 +1748,10 @@ function hifzFinished() {
 
 function logFree() {
   if (!S || H || calibMode || !S.t0) return;
-  const done = results.map((r, i) => r ? i : -1).filter(i => i >= 0 && !(S.logged || new Set()).has(i));
+  const done = results.map((r, i) => r && !r.stub ? i : -1).filter(i => i >= 0 && !(S.logged || new Set()).has(i));
   if (!done.length) return;
   S.logged = S.logged || new Set(); done.forEach(i => S.logged.add(i));
-  let madd = 0, diff = 0; done.forEach(i => results[i].items.forEach(it => { if (it.kind === "diff") diff++; else if (it.kind === "court" || it.kind === "long") madd++; }));
+  let madd = 0, diff = 0; done.forEach(i => results[i].items.forEach(it => { if (isCont(it)) return; if (isMemo(it)) diff++; else if (isBad(it)) madd++; }));
   logEntry({ s: S.id, a: S.v[done[0]].n, b: S.v[done[done.length - 1]].n, mode: "libre", min: Math.min(120, (Date.now() - S.t0) / 6e4), madd, diff });
   S.t0 = Date.now();
 }
@@ -1854,8 +1904,8 @@ function noteVerse(vi) {
   if (!S || !S.id || calibMode || !results[vi]) return;
   const res = results[vi], V = S.v[vi]; if (!V) return;
   const hint = H && [...(H.hints || [])].some(k => +k.split(":")[0] === vi);
-  const forgot = hint || res.items.some(it => it.kind === "diff");
-  const tj = res.items.some(it => it.kind === "court" || it.kind === "long");
+  const forgot = hint || res.items.some(isMemo);
+  const tj = res.items.some(it => isBad(it) && !isMemo(it));
   const st = forgot ? 1 : tj ? 2 : 0;
   const P = prog(), k = `${S.id}:${V.n}`, e = P[k] || { ok: 0, ko: 0 };
   const prev = noted.get(res);
@@ -2082,7 +2132,7 @@ const asrReady = () => AS.state === "ready";
 const awCache = new Map(); // "sourate:verset" -> mots du verset tels que le modèle les connaît
 function asrInit() {
   if (AS.w) return;
-  try { AS.w = new Worker("reco.js?v=17", { type: "module" }); }
+  try { AS.w = new Worker("reco.js?v=18", { type: "module" }); }
   catch (e) { AS.state = "error"; AS.err = "ce navigateur ne permet pas la reconnaissance vocale"; asrUi(); return; }
   AS.state = "loading"; AS.loaded = 0; AS.total = 0; AS.step = ""; asrUi();
   // le son part directement du fil d'analyse vers la reconnaissance, sans passer par l'écran
@@ -2105,6 +2155,8 @@ function onReco(m) {
   if (m.t === "fail") { if (rec && rec.scanning) scanFail("La reconnaissance vocale s'est arrêtée (" + m.msg + ")."); return; }
   if (m.aw && m.aw.length) awCache.set(m.s + ":" + m.a, m.aw);
   if (m.t === "diag") { onDiag(m); return; }
+  if (m.t === "slip") { onSlip(m); return; }
+  if (m.t === "skipv") { if (S && S.id === m.s && !calibMode) markSkipped(m.from - 1, m.to - 1); return; }
   if (!rec) return;
   if (m.t === "loc") onLocated(m);
   else if (m.t === "pos") onRecoPos(m);
@@ -2209,14 +2261,82 @@ loadChapters().then(c => {
 });
 /* ---------- voyelles, lettres, mots : ce que la reconnaissance a entendu ---------- */
 const asrDiag = {}; // indice du verset -> { words: mots avec un écart sûr, dur: durées mesurées sur ta voix }
+const viOf = (s, a) => S ? S.v.findIndex(V => V.k === pad3(s) + pad3(a)) : -1;
+// signes d'arrêt du mushaf sur un mot affiché : ۘ obligatoire, ۙ interdit, ۚ ۖ ۗ ۛ permis, ۜ petite pause (sakta)
+function waqfMark(vi, w) {
+  const W = S.v[vi].w, t = W[w] ? W[w][0] : "", m = t.match(/[\u06D6-\u06DC]/);
+  if (m) return m[0];
+  const nx = W[w + 1] ? W[w + 1][0] : ""; // (texte de secours : le signe peut être un « mot » à part)
+  const m2 = nx && /^[\s\u06D6-\u06DC]+$/.test(nx) ? nx.match(/[\u06D6-\u06DC]/) : null;
+  return m2 ? m2[0] : "";
+}
+// arrêts : le silence entre deux mots (mesuré sur ta voix) jugé avec les signes du mushaf et la nature du mot
+// pz : [[mot (modèle), silence en trames de 40 ms, reprise en arrière ?, mot qui annonce une suite ?], …]
+function waqfWords(vi, pz, W) {
+  const out = [];
+  for (const [w, sil, rep, bound] of pz || []) {
+    const dw = W(w); if (!S.v[vi].w[dw] || dw >= S.v[vi].w.length - 1) continue;
+    const mk = waqfMark(vi, dw);
+    let sub = null;
+    if (mk === "ۘ" && sil < 4) sub = "lazim";
+    else if (sil >= 9 && !rep && mk === "ۙ") sub = "la";
+    else if (sil >= 9 && !rep && !mk && bound) sub = "lie";
+    if (sub) out.push({ w: dw, text: S.v[vi].w[dw][0].replace(/\s*[\u06D6-\u06DC]/g, ""), items: [{ kind: "arret", sub, sil: Math.round(sil * 4) / 100 }] });
+  }
+  return out;
+}
+const MEMO = new Set(["oubli", "change", "ajout", "ordre", "debut-oublie", "fin", "fin-oubliee", "mutashabih", "glisse", "verset-saute"]);
+const isMemoZ = z => !!z && (!!z.alt || z.items.some(i => MEMO.has(i.kind)));
+// erreur de mémoire (mot, début, fin, passage, verset) ou seulement de prononciation / tajwid ?
+const isMemo = it => it.kind === "diff" && (!it.asr || isMemoZ(it.asr));
+// verset sans correction du suivi au son (sauté, ou quitté trop tôt) : une fiche à lui, pour y marquer les erreurs
+function stubResult(vi) {
+  if (results[vi]) return results[vi];
+  results[vi] = { items: [], base: [], refBuf: bufs.get(keyOf(vi)) || null, usrBuf: usrBufs[vi] || null, recName: recInfo(settings().rec).short, nRefs: 1, tempo: 1, stub: true };
+  return results[vi];
+}
 function onDiag(m) {
   if (!S) return;
-  const vi = S.v.findIndex(V => V.k === pad3(m.s) + pad3(m.a)); if (vi < 0) return;
+  const vi = viOf(m.s, m.a); if (vi < 0) return;
   // les mots du modèle et ceux affichés (quran.com) peuvent être découpés un peu différemment : on les relie
   const mp = m.aw && m.aw.length && window.RihalSearch ? RihalSearch.mapWord(m.aw, S.v[vi].w.map(x => x[0]), "all") : null;
   const W = w => mp ? (mp[Math.min(w, mp.length - 1)] ?? w) : w;
-  asrDiag[vi] = { words: (m.words || []).map(z => ({ ...z, w: W(z.w) })), dur: m.dur ? m.dur.map(x => ({ ...x, w: W(x.w) })) : null };
+  let words = (m.words || []).map(z => ({ ...z, w: W(z.w) }));
+  for (const z of waqfWords(vi, m.pz, W)) { const ex = words.find(q => q.w === z.w); if (ex) ex.items.push(...z.items); else words.push(z); }
+  let dur = m.dur ? m.dur.map(x => ({ ...x, w: W(x.w) })) : null;
+  // cette tentative ne couvre qu'une partie du verset (il a repris au milieu) : on garde ce qui avait été vu ailleurs
+  const prev = asrDiag[vi];
+  if (prev && m.range) {
+    const lo = W(m.range[0]), hi = W(m.range[1]), out = x => x.w < lo || x.w > hi;
+    words = words.concat(prev.words.filter(z => out(z) && !z.items.some(i => i.kind === "verset-saute")));
+    if (prev.dur) dur = (dur || []).concat(prev.dur.filter(out));
+  }
+  words.sort((p, q) => p.w - q.w);
+  asrDiag[vi] = { words, dur };
+  // une erreur de mémoire sur un verset que le suivi au son n'a pas corrigé : on lui fait une fiche pour la montrer
+  if (!results[vi] && words.some(isMemoZ) && !calibMode && !(H && !inRange(vi))) stubResult(vi);
   if (results[vi]) { mergeAsr(vi); markVerse(vi); noteVerse(vi); }
+}
+// glissement : il récitait un verset et a continué avec la suite d'un verset qui lui ressemble
+function onSlip(m) {
+  if (!S || calibMode) return;
+  if (rec) rec.slipAt = Date.now();
+  const vi = viOf(m.s, m.a); if (vi < 0 || (H && !inRange(vi))) return;
+  const where = m.to.s === m.s ? `le verset ${m.to.a}` : `${surName(m.to.s)}, verset ${m.to.a}`;
+  setStatus(m.after ? `Attention : après le verset ${S.v[vi].n}, tu as enchaîné sur la suite de ${where}, qui lui ressemble.` : `Attention : après « ${m.shared} », tu es parti sur ${where} (verset qui ressemble). Ici, la suite est « ${m.expected} ».`, "court");
+}
+// verset(s) sauté(s) : de l'indice i0 à i1 (versets affichés)
+function markSkipped(i0, i1) {
+  if (!S) return;
+  const done = [];
+  for (let vi = Math.max(0, i0); vi <= Math.min(S.v.length - 1, i1); vi++) {
+    if (H && !inRange(vi)) continue;
+    const z = { w: 0, text: S.v[vi].w[0] ? S.v[vi].w[0][0] : "", changed: true, memo: true, items: [{ kind: "verset-saute" }] };
+    asrDiag[vi] = { words: [z].concat(asrDiag[vi] ? asrDiag[vi].words.filter(q => q.w !== 0) : []), dur: asrDiag[vi] ? asrDiag[vi].dur : null };
+    stubResult(vi); mergeAsr(vi); markVerse(vi); noteVerse(vi); updateProg();
+    done.push(S.v[vi].n);
+  }
+  if (done.length) setStatus(done.length > 1 ? `Tu as sauté les versets ${done[0]} à ${done[done.length - 1]} : je te suis, ils sont marqués à revoir.` : `Tu as sauté le verset ${done[0]} : je te suis, il est marqué à revoir.`, "court");
 }
 const TYPE_OF = x => x.kind === "ghunna" ? "ghunna" : x.end ? "arid" : x.exp >= 6 ? "lazim" : x.exp >= 4 ? "muttasil" : "tabii";
 // Raisonnement « à la Tarteel » : un madd n'est faux que si la mesure sur TA voix (à ton rythme) le dit nettement.
@@ -2278,22 +2398,49 @@ function mergeAsr(vi) {
 }
 const VNAME = { "َ": "fatha (a)", "ُ": "damma (ou)", "ِ": "kasra (i)", "": "soukoun (pas de voyelle)" };
 const syl = (letter, v) => letter + (v || "ْ");
+const whereOf = src => !src ? "" : src.s === (S && S.id) ? `le verset ${src.a}` : `${surName(src.s)}, verset ${src.a}`;
+const fromOf = src => !src ? "" : src.s === (S && S.id) ? `du verset ${src.a}` : `de ${surName(src.s)}, verset ${src.a}`;
+const ARRET = { lazim: "Arrêt obligatoire non fait", la: "Arrêt déconseillé (لا)", lie: "Arrêt mal placé" };
 function asrHead(z) {
+  const it0 = z.items[0] || {};
+  const top = { glisse: it0.after ? "Suite d'un autre verset" : "Glissement vers un verset qui ressemble", "verset-saute": "Verset sauté", mutashabih: it0.omission ? "Mots sautés (verset qui ressemble)" : "Passage d'un verset qui ressemble", fin: "Fin du verset changée", "fin-oubliee": "Fin du verset oubliée", "debut-oublie": "Début du verset oublié", ordre: "Mots dans le désordre" }[it0.kind];
+  if (top) return top;
   if (z.alt) return "Un autre mot";
-  if (z.items.every(it => it.kind === "oubli")) return "Mot oublié";
+  if (z.items.every(it => it.kind === "oubli")) return z.items[0].part === "fin-oubliee" ? "Fin du verset oubliée" : z.items[0].part === "debut-oublie" ? "Début du verset oublié" : "Mot oublié";
   const it = z.items.find(i => !i.weak) || z.items[0];
   if (it.kind === "change") return it.start ? "Début du verset changé" : "Mot changé";
-  return { voyelle: "Voyelle changée", lettre: it.missing ? "Lettre oubliée" : it.twin ? "Lettres qui se ressemblent" : "Lettre changée", ajout: "Mot en trop", hamza: "Hamza pas prononcée", idgham: "Tanwin : idghâm oublié", chadda: "Chadda / liaison" }[it.kind] || "Mot à revoir";
+  if (it.kind === "lettre" && it.missing) return it.start ? "Petit mot de liaison oublié" : it.nun ? (it.tanwin ? "Tanwin oublié" : "Nûn oublié") : it.throat ? "Lettre de la gorge avalée" : "Lettre oubliée";
+  if (it.kind === "voyelle" && it.qalqala) return "Voyelle ajoutée (qalqala)";
+  if (it.kind === "arret") return ARRET[it.sub] || "Arrêt";
+  return { voyelle: "Voyelle changée", lettre: it.twin ? "Lettres qui se ressemblent" : "Lettre changée", ajout: "Mot en trop", hamza: "Hamza pas prononcée", idgham: "Tanwin : idghâm oublié", chadda: "Chadda / liaison", lam: "Lâm solaire prononcé", wasl: "Hamzat al-wasl prononcée", ikhfa: "Ikhfâ' : nûn trop net", iqlab: "Iqlâb oublié", izhar: "Izhâr : nûn à dire net", coupure: "Coupure au milieu d'un mot" }[it.kind] || "Mot à revoir";
 }
 function asrLine(z) {
-  const sp = z.items.find(it => ["change", "ajout", "hamza", "idgham", "chadda"].includes(it.kind) || it.missing || it.twin);
-  if (sp && sp.kind === "change") return sp.word ? `Tu as dit « ${sp.word} » au lieu de « ${z.text} ».` : sp.start ? `Au début du verset, tu as dit « ${sp.heard} » au lieu de « ${sp.expected} » : c'est le début d'un verset qui ressemble.` : `Dans « ${z.text} », tu as dit « ${sp.heard} » au lieu de « ${sp.expected} ».`;
+  const it0 = z.items[0] || {};
+  switch (it0.kind) {
+    case "glisse": return it0.after ? `Après la fin de ce verset (« ${it0.shared} »), tu as enchaîné sur « ${it0.said} » (${whereOf(it0.to)}) au lieu du verset suivant.` : `Après « ${it0.shared} », tu as continué avec « ${it0.said} » (${whereOf(it0.to)}) au lieu de « ${it0.expected} ».`;
+    case "verset-saute": return "Tu es passé du verset d'avant au verset d'après : celui-ci n'a pas été récité.";
+    case "mutashabih": return it0.omission ? `Tu as sauté « ${it0.expected} », comme dans ${whereOf(it0.src)}, qui ressemble à ce verset.` : `Tu as dit « ${it0.src.text} » (comme dans ${whereOf(it0.src)}) au lieu de « ${it0.expected} ».`;
+    case "fin": return it0.src ? `Tu as fini par « ${it0.heard} » (la fin ${fromOf(it0.src)}) au lieu de « ${it0.expected} ».` : `Tu as fini par « ${it0.heard} » au lieu de « ${it0.expected} ».`;
+    case "fin-oubliee": return `Tu es passé au verset suivant sans dire la fin : « ${it0.expected} ».`;
+    case "debut-oublie": return `Le verset commence par « ${it0.expected} » : je ne l'ai pas entendu.`;
+    case "ordre": return it0.before ? `« ${it0.expected} » a été dit plus tôt, avant « ${it0.before} » : ce n'est pas l'ordre du texte.` : `« ${it0.expected} » n'a pas été dit à sa place : ce n'est pas l'ordre du texte.`;
+  }
+  const sp = z.items.find(it => ["change", "ajout", "hamza", "idgham", "chadda", "lam", "wasl", "ikhfa", "iqlab", "izhar", "coupure", "arret"].includes(it.kind) || it.missing || it.twin || it.qalqala);
+  if (sp && sp.kind === "change") return sp.word ? `Tu as dit « ${sp.word} » au lieu de « ${z.text} ».` : sp.start ? `Au début du verset, tu as dit « ${sp.heard} » au lieu de « ${sp.expected} »${sp.src ? ` : c'est le début ${fromOf(sp.src)}` : " : c'est le début d'un verset qui ressemble"}.` : `Dans « ${z.text} », tu as dit « ${sp.heard} » au lieu de « ${sp.expected} ».`;
   if (sp && sp.kind === "chadda") return `Dans « ${z.text} », la lettre doublée « ${sp.expected} » a été dite simple (« ${sp.heard} ») : la liaison n'est pas faite.`;
   if (sp && sp.twin) return `Dans « ${z.text} », j'ai entendu « ${sp.heard} » au lieu de « ${sp.expected} » : deux lettres qui se ressemblent.`;
-  if (sp && sp.kind === "ajout") return `Après « ${z.text} », j'ai entendu « ${sp.heard} », qui n'est pas dans le texte (mot ajouté, ou venu d'un autre passage).`;
+  if (sp && sp.kind === "ajout") return sp.start ? `Avant « ${z.text} », j'ai entendu « ${sp.heard} », qui n'est pas dans le texte (souvent un « وَ » ou un « فَ » en trop).` : `Après « ${z.text} », j'ai entendu « ${sp.heard} », qui n'est pas dans le texte (mot ajouté, ou venu d'un autre passage).`;
   if (sp && sp.kind === "hamza") return `Dans « ${z.text} », la hamza (ء) ne s'entend pas : elle doit être nette, comme un petit coup de glotte.`;
   if (sp && sp.kind === "idgham") return `Avant « ${z.text} », tu as prononcé le n du tanwin (ou du nûn) : ici il se fond dans la lettre qui suit (idghâm).`;
-  if (sp && sp.missing) return `Dans « ${z.text} », je n'ai pas entendu « ${sp.expected} ».`;
+  if (sp && sp.kind === "lam") return `Dans « ${z.text} », le lâm de l'article est prononcé : devant une lettre solaire, il ne se dit pas (la lettre qui suit est doublée).`;
+  if (sp && sp.kind === "wasl") return `« ${z.text} » commence par une hamzat al-wasl (ٱ) : quand on enchaîne, elle ne se prononce pas.`;
+  if (sp && sp.kind === "ikhfa") return `Dans « ${z.text} », le nûn est caché (ikhfâ') : je l'ai entendu net, avec la langue.`;
+  if (sp && sp.kind === "iqlab") return `Dans « ${z.text} », le nûn devant ب devient un mîm (iqlâb) : j'ai entendu un n.`;
+  if (sp && sp.kind === "izhar") return `Dans « ${z.text} », le nûn doit être net (izhâr) devant une lettre de la gorge : il a été dit dans le nez.`;
+  if (sp && sp.kind === "coupure") return `Tu as fait une pause (${String(sp.sil).replace(".", ",")} s) au milieu de « ${z.text} ».`;
+  if (sp && sp.kind === "arret") return sp.sub === "lazim" ? `Le signe ۘ impose de s'arrêter après « ${z.text} » : tu as enchaîné.` : sp.sub === "la" ? `Tu t'es arrêté après « ${z.text} », où le signe لا déconseille l'arrêt, puis tu as repris au mot suivant.` : `Tu t'es arrêté après « ${z.text} », qui annonce une suite (préposition, particule, relatif…), puis tu as repris au mot suivant.`;
+  if (sp && sp.missing) return sp.start ? `Au début de « ${z.text} », je n'ai pas entendu « ${sp.expected} ».` : sp.nun ? `À la fin de « ${z.text} », le ${sp.tanwin ? "tanwin" : "nûn"} (le « n ») ne s'entend pas.` : `Dans « ${z.text} », je n'ai pas entendu « ${sp.expected} ».`;
+  if (sp && sp.qalqala) return `Dans « ${z.text} », la lettre ${sp.letter} a un soukoun : tu y as ajouté une voyelle (${VNAME[sp.to] || sp.to}). La qalqala n'est qu'un petit rebond.`;
   const om = z.items.filter(it => it.kind === "oubli").map(it => it.expected).join("");
   if (z.items.every(it => it.kind === "oubli")) return `Je n'ai pas entendu ce mot : « ${z.text} ».`;
   const parts = z.items.filter(it => !it.weak).slice(0, 3).map(it => it.kind === "voyelle" ? `sur la lettre ${it.letter}, tu as dit ${VNAME[it.to] || it.to} au lieu de ${VNAME[it.from] || it.from}` : it.kind === "lettre" ? `j'ai entendu « ${it.heard} » au lieu de « ${it.expected} »` : "");
@@ -2303,15 +2450,34 @@ function asrLine(z) {
   if (z.alt) t = `Tu as dit « ${z.alt.text} » au lieu de « ${z.text} ». ` + t;
   return t;
 }
-const TWIN_TIP = { "ح": "ح vient du milieu de la gorge, souffle serré ; ه du fond de la gorge, souffle léger ; خ racle (comme le j espagnol).", "ه": "ه du fond de la gorge, souffle léger ; ح du milieu de la gorge, serré.", "خ": "خ racle en haut de la gorge ; ح ne racle pas ; غ est sa version sonore.", "ع": "ع se serre au milieu de la gorge, avec la voix ; ء est un simple coup de glotte.", "ء": "ء est un coup de glotte bref ; ع se serre au milieu de la gorge.", "ص": "ص est emphatique (langue en cuillère, son plein) ; س est fin.", "س": "س est fin ; ص est emphatique, son plein.", "ض": "ض : le côté de la langue contre les molaires, son plein ; د est léger, au bout de la langue.", "د": "د léger, bout de la langue ; ض emphatique.", "ظ": "ظ : bout de la langue entre les dents, emphatique ; ذ est fin ; ز sans les dents.", "ذ": "ذ : bout de la langue entre les dents, fin ; ز sans les dents ; ظ emphatique.", "ز": "ز : la langue derrière les dents ; ذ entre les dents.", "ط": "ط est emphatique et rebondit (qalqala) ; ت est léger.", "ت": "ت est léger ; ط est emphatique.", "ق": "ق du fond de la bouche, contre la luette, et rebondit ; ك plus en avant.", "ك": "ك plus en avant ; ق tout au fond, contre la luette.", "ث": "ث : la langue entre les dents ; س derrière les dents.", "غ": "غ gargarise en haut de la gorge, avec la voix ; خ sans la voix." };
+const TWIN_TIP = { "ح": "ح vient du milieu de la gorge, souffle serré ; ه du fond de la gorge, souffle léger ; خ racle (comme le j espagnol).", "ه": "ه du fond de la gorge, souffle léger ; ح du milieu de la gorge, serré.", "خ": "خ racle en haut de la gorge ; ح ne racle pas ; غ est sa version sonore.", "ع": "ع se serre au milieu de la gorge, avec la voix ; ء est un simple coup de glotte.", "ء": "ء est un coup de glotte bref ; ع se serre au milieu de la gorge.", "ص": "ص est emphatique (langue en cuillère, son plein) ; س est fin.", "س": "س est fin ; ص est emphatique, son plein.", "ض": "ض : le côté de la langue contre les molaires, son plein ; د est léger, au bout de la langue.", "د": "د léger, bout de la langue ; ض emphatique.", "ظ": "ظ : bout de la langue entre les dents, emphatique ; ذ est fin ; ز sans les dents.", "ذ": "ذ : bout de la langue entre les dents, fin ; ز sans les dents ; ظ emphatique.", "ز": "ز : la langue derrière les dents ; ذ entre les dents.", "ط": "ط est emphatique et rebondit (qalqala) ; ت est léger.", "ت": "ت est léger ; ط est emphatique.", "ق": "ق du fond de la bouche, contre la luette, et rebondit ; ك plus en avant.", "ك": "ك plus en avant ; ق tout au fond, contre la luette.", "ث": "ث : la langue entre les dents ; س derrière les dents.", "غ": "غ gargarise en haut de la gorge, avec la voix ; خ sans la voix.", "ر": "ر se dit du bout de la langue, qui frappe juste derrière les dents (r roulé) : pas au fond de la gorge comme le « r » français, qui sonne comme غ." };
 function asrAdvice(z) {
-  const sp = z.items.find(it => ["change", "ajout", "hamza", "idgham", "chadda"].includes(it.kind) || it.twin);
+  const it0 = z.items[0] || {};
+  switch (it0.kind) {
+    case "glisse": return `Les deux passages partagent « ${it0.shared} ». Repère ce qui vient juste après dans chacun${it0.expected ? ` (ici « ${it0.expected} », là-bas « ${it0.said} »)` : ""}, relis les deux versets côte à côte avec leur sens, puis récite ce verset en appuyant sur ce mot.`;
+    case "verset-saute": return "Relie la fin du verset d'avant au début de celui-ci : récite les deux d'affilée plusieurs fois, en regardant le texte, puis de mémoire.";
+    case "mutashabih": return "Ces deux versets se ressemblent (mutashâbihât) : compare-les côte à côte, souligne ce qui les distingue, et retiens-le avec le sens (bouton « Sens »).";
+    case "fin": return "Les fins de versets se ressemblent souvent (عَلِيمٌ حَكِيمٌ، غَفُورٌ رَّحِيمٌ…). Elles résument le sens du verset : relis le sens pour savoir laquelle va ici, puis récite la fin avec le début du verset suivant.";
+    case "fin-oubliee": return "Récite la fin de ce verset et le début du suivant d'affilée, plusieurs fois : c'est souvent à la jonction qu'on oublie.";
+    case "debut-oublie": return "Le premier mot (souvent قُلْ، وَ، فَ، إِنَّ، ثُمَّ) se saute facilement : retiens-le attaché à la fin du verset d'avant.";
+    case "ordre": return "Relis ce passage en suivant le texte des yeux : un verset qui ressemble a peut-être les mêmes mots dans un autre ordre. Récite-le trois fois dans le bon ordre.";
+  }
+  const sp = z.items.find(it => ["change", "ajout", "hamza", "idgham", "chadda", "lam", "wasl", "ikhfa", "iqlab", "izhar", "coupure", "arret"].includes(it.kind) || it.twin || it.missing || it.qalqala);
   if (sp && sp.kind === "change") return sp.start ? "Les débuts de versets qui se ressemblent (mutashâbihât) se mélangent facilement : retiens le premier mot de ce verset avec son sens, et relis les deux versets côte à côte." : "Relis ce mot avec le texte sous les yeux et son sens (bouton « Sens »), puis récite-le trois fois correctement.";
   if (sp && sp.kind === "chadda") return "Une lettre avec chadda se dit deux fois : tiens-la un instant avant la voyelle. Après un tanwin ou un nûn sâkin, ل et ر se doublent (idghâm) ; م et ن se doublent avec 2 temps de ghunna.";
   if (sp && sp.twin) { const c = (sp.expected || "").replace(/[ًٌٍَُِّْ]/g, "")[0]; return (TWIN_TIP[c] ? TWIN_TIP[c] + " " : "") + "Redis la syllabe lentement, puis le mot entier."; }
   if (sp && sp.kind === "ajout") return "Relis le passage avec le texte sous les yeux : ce mot n'y est pas. S'il vient d'un verset qui ressemble, compare les deux.";
   if (sp && sp.kind === "hamza") return "Arrête brièvement le souffle dans la gorge juste avant la voyelle, puis relâche : « ء ». Redis le mot lentement, puis normalement.";
   if (sp && sp.kind === "idgham") return "Tanwin ou nûn sâkin suivi de ل ou ر : on ne dit pas le n, on enchaîne directement sur la lettre doublée. Suivi de م ou ن : on garde le son dans le nez 2 temps (ghunna). Réécoute al-Husary sur ce passage.";
+  if (sp && sp.kind === "lam") return "Lettres solaires (ت ث د ذ ر ز س ش ص ض ط ظ ل ن) : on saute le lâm de « ال » et on double la lettre qui suit — « ash-shams », pas « al-shams ».";
+  if (sp && sp.kind === "wasl") return "La hamza de ٱ ne se dit qu'en commençant après un arrêt. Quand tu enchaînes, passe directement à la lettre suivante (« wal-ladhîna », pas « wa-al-ladhîna »).";
+  if (sp && sp.kind === "ikhfa") return "Ikhfâ' : devant ces lettres, le nûn ne se prononce pas avec la langue. Garde le son dans le nez 2 temps, la bouche déjà placée pour la lettre suivante.";
+  if (sp && sp.kind === "iqlab") return "Iqlâb : nûn sâkin ou tanwin devant ب → dis un « m » léger, lèvres fermées, avec la ghunna 2 temps.";
+  if (sp && sp.kind === "izhar") return "Izhâr : devant ء ه ع ح غ خ, prononce le nûn clairement avec la langue, sans le tenir dans le nez.";
+  if (sp && sp.kind === "coupure") return "On ne coupe jamais un mot. Si tu manques de souffle, arrête-toi à la fin d'un mot (de préférence à un signe d'arrêt), puis reprends un peu avant.";
+  if (sp && sp.kind === "arret") return sp.sub === "lazim" ? "Arrêt obligatoire (waqf lâzim) : continuer changerait le sens. Marque l'arrêt, puis reprends au mot suivant." : "Si tu dois t'arrêter là (souffle), reprends un ou deux mots avant pour ne pas couper le sens. Mieux : arrête-toi aux signes ۚ ۖ ۗ ou en fin de verset.";
+  if (sp && sp.missing) return sp.start ? "Ce petit mot (وَ « et », فَ « alors », بِ « par », لِ « pour »…) change le sens : dis-le nettement, attaché au mot qui suit." : sp.nun ? "Quand on enchaîne, le tanwin se prononce « n » (sauf idghâm, ikhfâ', iqlâb). Il ne tombe qu'à l'arrêt." : sp.throat ? (TWIN_TIP[(sp.expected || "")[0]] || "Les lettres de la gorge (ع ح ه خ غ) doivent toutes s'entendre.") + " Redis le mot lentement en appuyant sur cette lettre." : "Réécoute ce mot, puis redis-le lentement en suivant le texte des yeux.";
+  if (sp && sp.qalqala) return "Lettres de qalqala (ق ط ب ج د) avec soukoun : fais rebondir le son, sans ajouter de voyelle.";
   if (z.alt) return `Ce mot que tu as dit existe ailleurs dans le Coran (${surName(z.alt.s)}, verset ${z.alt.a}) : attention à ne pas mélanger les deux passages. Relis le mot avec ses voyelles, puis réécoute le récitateur.`;
   const it = z.items.find(i => !i.weak) || z.items[0];
   if (it.kind === "voyelle") return `Regarde la voyelle au-dessus ou au-dessous du ${it.letter} : ${VNAME[it.from] || it.from}. Redis la syllabe lentement, puis le mot entier.`;
@@ -2343,21 +2509,32 @@ function asrHowTo(z) {
   const box = el("div", "howto");
   box.appendChild(el("div", "ht-h", "Comment le dire"));
   const row = (lab, txt, cls) => { const r = el("div", "ht-row " + cls); r.appendChild(el("span", "ht-lab", lab)); const a = el("bdi", "ht-ar", txt); a.dir = "rtl"; r.appendChild(a); return r; };
-  if (z.alt) { box.appendChild(row("Tu as dit", z.alt.text, "usr k-diff")); box.appendChild(row("À dire", z.text, "ref")); }
+  const it0 = z.items[0] || {};
+  const two = (said, want) => { if (said) box.appendChild(row("Tu as dit", said, "usr k-diff")); if (want) box.appendChild(row("À dire", want, "ref")); };
+  if (it0.kind === "glisse") two(it0.said, it0.expected || "(verset suivant)");
+  else if (it0.kind === "mutashabih") two(it0.omission ? "—" : it0.src && it0.src.text, it0.expected);
+  else if (it0.kind === "fin") two(it0.heard, it0.expected);
+  else if (["fin-oubliee", "debut-oublie", "ordre"].includes(it0.kind)) two(null, it0.expected);
+  else if (it0.kind === "verset-saute") return null;
+  else if (z.alt) two(z.alt.text, z.text);
   else z.items.slice(0, 3).forEach(it => {
-    if (it.kind === "voyelle") { box.appendChild(row("Tu as dit", syl(it.letter, it.to), "usr k-diff")); box.appendChild(row("À dire", syl(it.letter, it.from), "ref")); }
-    else if (it.kind === "lettre") { box.appendChild(row("Tu as dit", it.heard || "—", "usr k-diff")); box.appendChild(row("À dire", it.expected, "ref")); }
+    if (it.kind === "voyelle") two(syl(it.letter, it.to), syl(it.letter, it.from));
+    else if (it.kind === "lettre") { if (it.missing && it.start) two(null, z.text); else two(it.heard || "—", it.expected); }
     else if (it.kind === "ajout") box.appendChild(row("En trop", it.heard, "usr k-diff"));
-    else if (it.kind === "change") { box.appendChild(row("Tu as dit", it.word || it.heard, "usr k-diff")); box.appendChild(row("À dire", it.word ? z.text : it.expected, "ref")); }
-    else if (it.kind === "chadda") { box.appendChild(row("Tu as dit", it.heard, "usr k-diff")); box.appendChild(row("À dire", it.expected, "ref")); }
-    else if (it.kind === "idgham") { box.appendChild(row("Tu as dit", it.heard + " " + it.expected, "usr k-diff")); box.appendChild(row("À dire", it.expected, "ref")); }
+    else if (it.kind === "change") two(it.word || it.heard, it.word ? z.text : it.expected);
+    else if (it.kind === "chadda") two(it.heard, it.expected);
+    else if (it.kind === "idgham") two(it.heard + " " + it.expected, it.expected);
+    else if (["lam", "wasl", "ikhfa", "iqlab", "izhar"].includes(it.kind)) two(null, z.text);
   });
   if (z.alt) {
     const md = morphDiff(z.alt.m, z.alt.m0);
     if (md.length) box.appendChild(el("p", "bar-note", "Ce que ça change : " + md.join(" ; ") + "."));
     box.appendChild(el("p", "bar-note", `Mot que tu as dit : ${surName(z.alt.s)}, verset ${z.alt.a}.`));
   }
-  return box;
+  // passage d'un autre verset : on peut aller le voir
+  const src = it0.kind === "glisse" ? it0.to : it0.src;
+  if (src && src.s && src.a) box.appendChild(el("p", "bar-note", src.s === S.id ? `Verset qui ressemble : verset ${src.a} de cette sourate (touche son numéro pour le relire).` : `Verset qui ressemble : ${surName(src.s)}, verset ${src.a}.`));
+  return box.childElementCount > 1 ? box : null;
 }
 
 /* ---------- apprendre ma voix : la reconnaissance s'adapte à ta voix et à ton micro ---------- */
@@ -2527,6 +2704,6 @@ function issueText(it) {
   return "";
 }
 
-window.__vx = { VX, AS, pause: () => vxPause(), diag: () => asrDiag, bad: () => results.map(r => r && r.items.filter(isBad).map(i => i.w + ":" + (i.asr ? "asr-" + (i.asr.alt ? "mot" : i.asr.items[0].kind) : i.kind))) }; // (tests automatiques)
+window.__vx = { VX, AS, pause: () => vxPause(), diag: () => asrDiag, reco: m => onReco(m), work: m => worker.onmessage({ data: m }), bad: () => results.map(r => r && r.items.filter(isBad).map(i => i.w + ":" + (i.asr ? "asr-" + (i.asr.alt ? "mot" : i.asr.items[0].kind) : i.kind))) }; // (tests automatiques)
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 })();

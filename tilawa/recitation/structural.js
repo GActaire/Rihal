@@ -572,6 +572,9 @@ export class StructuralRules {
                         family: v.family,
                         span: v.span,
                         from: v.from,
+                        i2: v.i2,
+                        j1: v.j1 ?? -1,
+                        j2: v.j2 ?? -1,
                         margin: pyRound(refE - cv, 3),
                         marginAll: pyRound(floor - cv, 3),
                         known,
@@ -665,6 +668,8 @@ export class StructuralRules {
                 span: i2 - i1,
                 i1,
                 i2,
+                j1,
+                j2,
                 mid
             });
             if (tag === REPLACE && i2 - i1 === j2 - j1 && i2 - i1 > 1) {
@@ -692,6 +697,8 @@ export class StructuralRules {
                         span: 1,
                         i1: i1 + d,
                         i2: i1 + d + 1,
+                        j1: j1 + d,
+                        j2: j1 + d + 1,
                         mid: one
                     });
                 }

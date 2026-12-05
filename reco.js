@@ -3,8 +3,10 @@
 // (studio, téléphone, débutants) — licence NPL-1.2, voir models/NOTICE.txt.
 // Moteur de recherche et de suivi mot à mot : @tilawa/core (licence MIT), compilé dans tilawa/.
 import { createZipformerSession } from "./tilawa/recitation/session.js";
-import * as VX from "./voix.js?v=17";
-import * as DUR from "./duree.js?v=17";
+import * as VX from "./voix.js?v=18";
+import * as DUR from "./duree.js?v=18";
+import { createAnalyzer } from "./analyse.js?v=18";
+import { StructuralRules } from "./tilawa/recitation/structural.js";
 
 const ORT_CDN = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.24.2/dist/";
 const MODEL = "models/zipformer_a0w_ep1_a05.int8.onnx", CORPUS = "models/zipformer_quran.json";
@@ -44,12 +46,16 @@ function enAt(g) { // niveau (dB) des 40 ms qui commencent à l'échantillon g
   return n ? 10 * Math.log10(s / n + 1e-10) : NaN;
 }
 const RATE = DUR.newRate(); // ton rythme (syllabe courte, madd naturel), appris en continu pendant que tu récites
-let VCUR = null; // verset en cours : { s, a, ga }
+let VCUR = null; // verset en cours (une « tentative ») : { s, a, ga, gl, w0, wMax, wLast, prev }
+let PEND = null; // glissement ou verset sauté repéré, en attente de confirmation
+let AN = null;   // analyse des versets (analyse.js)
 let perfAudio = 0, perfMs = 0;
 let fed = 0, base = 0, evs = [], lastSent = "", aySent = "", hint = null, searchHeard = 0;
 
 const post = m => postMessage(m);
 self.__reco = { idle: () => !busy && qn < 4800 }; // pour les tests automatiques
+// (tests automatiques : suivi verset par verset sans le modèle — on lui donne les sons déjà placés dans le texte)
+self.__reco.trk = (r, an) => { raw = r; AN = an; sess = sess || { config: { lostRate: 0.35 } }; VCUR = null; PEND = null; SW = null; return { step: c => stepChar(c), end: () => endTrack(), state: () => ({ VCUR, PEND }) }; };
 
 // fichier du modèle : depuis le cache de l'appareil, sinon téléchargé une fois (avec avancement)
 async function getBytes(url, prog) {
@@ -90,6 +96,10 @@ async function load(ortUrl) {
   const rawReset = runner.reset.bind(runner);
   runner.reset = () => { rawReset(); RING.t0 = fed; RING.idx = 0; };
   try { ADP = (await VX.loadAdapter()) || null; } catch (_) { ADP = null; }
+  // analyse de chaque verset récité ; versets qui se ressemblent (index de Tilawa) chargés en arrière-plan
+  let RULES = null;
+  import("./tilawa/recitation/structural-index.json.js").then(m => { RULES = new StructuralRules(sess.corpus, m.default); }).catch(err => { if (DBG) console.log("RECO index", err); });
+  AN = createAnalyzer(raw, { rules: () => RULES, morpho });
   // petit essai à vide : le premier calcul est toujours plus lent
   await sess.feed(new Float32Array(16000)); sess.reset();
   return { ms: Math.round(performance.now() - t0), voice: voiceInfo() };
@@ -103,13 +113,13 @@ function begin() {
   sess.reset();
   if (hint) sess.engine.setHint(hint);
   EN.h = -1; EN.acc = 0; EN.n = 0;
-  q = []; qn = 0; fed = 0; base = 0; on = true; lastSent = ""; aySent = ""; searchHeard = 0; VCUR = null; RING.n = 0; RING.t0 = 0; RING.idx = 0;
+  q = []; qn = 0; fed = 0; base = 0; on = true; lastSent = ""; aySent = ""; searchHeard = 0; VCUR = null; PEND = null; SW = null; TRK.tr = null; TRK.i = 0; RING.n = 0; RING.t0 = 0; RING.idx = 0;
 }
 
 function onPort(e) {
   const m = e.data;
   if (m.t === "begin") { begin(); return; }
-  if (m.t === "end") { on = false; q = []; qn = 0; if (VCUR) { diagVerse(VCUR, VCUR.gl); VCUR = null; } return; }
+  if (m.t === "end") { on = false; q = []; qn = 0; endTrack(); return; }
   if (!on || !sess || !m.x) return;
   let x = m.x;
   const expect = fed + qn;
@@ -152,11 +162,13 @@ async function pump() {
 let relockTo = null; // l'écran a reconnu un verset identique plus proche : on y recale le suivi (entre deux calculs)
 function after() {
   const eng = sess.engine;
+  // le suivi a été remplacé (silence, fin de sourate, autre sourate) : on lit d'abord ses derniers sons, avec l'ancien repère de temps
+  if (TRK.tr && TRK.tr !== eng.tracker) readTrail(TRK.tr);
   if (relockTo && eng.state === "tracking" && eng.tracker) {
     const r = relockTo; relockTo = null;
     try {
       const n = ayahWords(r.s, r.a).length;
-      if (n && eng.corpus.wordAyah[eng.tracker.cursorWordIndex] !== r.a) { eng.track(r.s, r.a, Math.max(0, Math.min(n - 1, r.w))); lastSent = ""; hint = { surah: r.s, ayah: r.a }; eng.setHint(hint); if (DBG) console.log("RECO recalé (verset identique)", r.s + ":" + r.a); }
+      if (n && eng.corpus.wordAyah[eng.tracker.cursorWordIndex] !== r.a) { readTrail(eng.tracker); eng.track(r.s, r.a, Math.max(0, Math.min(n - 1, r.w))); TRK.relock = true; lastSent = ""; hint = { surah: r.s, ayah: r.a }; eng.setHint(hint); if (DBG) console.log("RECO recalé (verset identique)", r.s + ":" + r.a); }
     } catch (err) { if (DBG) console.log("RECO relock", err); }
   }
   for (const ev of evs) {
@@ -169,6 +181,7 @@ function after() {
       post({ t: "loc", how: ev.event, s, a, w, g0, at: fed, aw: ayahWords(s, a) });
       if (DBG) console.log("RECO loc", ev.event, s + ":" + a + ":" + w, "g0", (g0 / 16000).toFixed(2), "at", (fed / 16000).toFixed(2), "entendu:", sess.transcript.slice(-80));
       aySent = s + ":" + a;
+      if (ev.event === "relocated") TRK.reloc = true;
     }
   }
   if (eng.state !== "tracking") {
@@ -176,6 +189,8 @@ function after() {
     if (n !== searchHeard) { searchHeard = n; post({ t: "search", chars: n, at: fed }); }
     return;
   }
+  // chaque son entendu depuis la dernière fois : à quel verset, quel mot (tentatives, glissements, versets sautés)
+  readTrail(eng.tracker);
   const p = position(eng);
   if (!p) return;
   const key = `${p.s}:${p.a}:${p.w}:${Math.round(p.cf * 4)}:${p.lost ? 1 : 0}`;
@@ -183,16 +198,124 @@ function after() {
   lastSent = key;
   const ak = p.s + ":" + p.a;
   if (ak !== aySent) { p.aw = ayahWords(p.s, p.a); aySent = ak; }
-  // fin d'un verset = dernier son entendu DANS ce verset (pas le début du suivant : le suivi peut sauter en avance)
-  if (!VCUR || VCUR.s !== p.s || VCUR.a !== p.a) { if (VCUR) diagVerse(VCUR, VCUR.gl); VCUR = { s: p.s, a: p.a, ga: p.ga, gl: p.g }; }
   // versets qui se répètent (فَبِأَيِّ آلَاءِ رَبِّكُمَا…) : si le suivi doit chercher à nouveau, il prend l'occurrence
   // la plus proche de l'endroit où tu en es (le verset en cours, ou le suivant si tu es à la fin)
   if (!p.lost) {
     const nw = ayahWords(p.s, p.a).length, nextA = p.w >= nw - 2 && p.a < (raw.surahs[p.s - 1] ? raw.surahs[p.s - 1].ayahs.length : 0) ? p.a + 1 : p.a;
     if (!hint || hint.surah !== p.s || hint.ayah !== nextA) { hint = { surah: p.s, ayah: nextA }; eng.setHint(hint); }
   }
-  else VCUR.gl = Math.max(VCUR.gl, p.g);
   post({ t: "pos", ...p, at: fed });
+}
+
+/* ---------- suivi verset par verset : chaque « tentative » d'un verset est analysée à part ----------
+   On lit le suivi son par son (pas seulement la position toutes les 2 s : un verset court peut tenir entre deux calculs).
+   - fin d'une tentative = dernier son entendu DANS ce verset (pas le début du suivant : le suivi peut sauter en avance) ;
+   - il reprend plus haut dans le verset : la tentative d'avant est analysée, une nouvelle commence ;
+   - il passe au verset suivant : on sait que la fin de l'un et le début de l'autre devaient être dits ;
+   - il passe ailleurs au milieu d'un verset, juste après des mots communs à un autre verset, et continue avec la suite
+     de cet autre verset : glissement vers un verset qui ressemble (mutashâbih) — confirmé quand il y avance d'un mot ;
+   - il finit un verset et commence un verset plus loin (2 à 4 versets plus loin) : verset(s) sauté(s). */
+const TRK = { tr: null, i: 0, reloc: false, relock: false };
+let SW = null; // changement de verset en cours de confirmation (le suivi hésite parfois un instant)
+function lostAt(tr, i) { // même règle que le suivi (Tilawa) : coût moyen sur les 120 derniers sons
+  if (i + 1 < 24) return false;
+  const w = Math.min(120, i + 1), b = i + 1 - w > 0 ? tr.costs[i - w] : 0;
+  return (tr.costs[i] - b) / w >= (sess.config.lostRate || 0.35);
+}
+function readTrail(tr) {
+  if (!tr || !AN) return;
+  if (TRK.tr !== tr) { TRK.tr = tr; TRK.i = 0; }
+  const C = sess.corpus, H = tr.heard;
+  if (TRK.i > H.length) TRK.i = H.length;
+  if (TRK.i === H.length) return;
+  const wordOf = c => c <= 0 ? 0 : tr.localWordOfPos[Math.min(c, tr.len) - 1];
+  try {
+    for (let i = TRK.i; i < H.length; i++) {
+      const wi = tr.firstWord + wordOf(tr.trail[i]);
+      stepChar({ s: C.wordSurah[wi], a: C.wordAyah[wi], w: C.wordInAyah[wi], g: toG(H[i].frame), lost: lostAt(tr, i) });
+    }
+  } catch (err) { if (DBG) console.log("RECO suivi", err); }
+  TRK.i = H.length; TRK.reloc = false; TRK.relock = false;
+}
+const newV = (c, prev, c1) => ({ s: c.s, a: c.a, ga: c.g, gl: c1 ? c1.g : c.g, w0: c.w, wMax: Math.max(c.w, c1 ? c1.w : 0), wLast: c1 ? c1.w : c.w, prev, back: null, extra: null });
+function stepChar(c) {
+  if (c.lost) return; // position pas sûre : on ne change rien
+  if (VCUR && VCUR.s === c.s && VCUR.a === c.a) { SW = null; advance(c); return; }
+  // un autre verset : on attend quelques sons pour être sûr
+  if (!SW || SW.c.s !== c.s || SW.c.a !== c.a) SW = { c, n: 1 }; else SW.n++;
+  if (SW.n >= 4 || TRK.reloc || TRK.relock || !VCUR) { const c0 = SW.c; SW = null; enter(c0, c); }
+}
+function advance(c) {
+  const V = VCUR;
+  // il reprend plus haut dans le verset (2 mots ou plus en arrière, et ça dure) : nouvelle tentative
+  if (c.w <= V.wLast - 2) {
+    if (!V.back) V.back = { c, n: 1 }; else V.back.n++;
+    if (V.back.n >= 6) { const b = V.back.c; V.back = null; if (PEND && PEND.B === V) resolvePend(false); closeVerse(V, null); VCUR = newV(b, null, c); }
+    return;
+  }
+  V.back = null;
+  V.gl = c.g; V.wMax = Math.max(V.wMax, c.w); V.wLast = c.w;
+  if (PEND && PEND.B === V && c.w >= PEND.w + (PEND.kind === "skip" ? 2 : 1)) resolvePend(true);
+}
+function enter(c0, c) {
+  const A = VCUR;
+  // il revient au verset qu'il venait de quitter : ce n'était qu'un passage du suivi (ou il s'est repris aussitôt)
+  if (PEND && PEND.kind === "slip" && PEND.V.s === c0.s && PEND.V.a === c0.a) {
+    VCUR = PEND.V; PEND = null; VCUR.closed = false; VCUR.gl = c.g; VCUR.wMax = Math.max(VCUR.wMax, c.w); VCUR.wLast = c.w;
+    return;
+  }
+  if (PEND) resolvePend(c0.s === PEND.B.s && c0.a === PEND.B.a + 1); // il a continué dans l'autre verset : confirmé
+  if (!A) { VCUR = newV(c0, null, c); return; }
+  const nwA = ayahWords(A.s, A.a).length, done = A.wMax >= nwA - 2;
+  const isNext = c0.s === A.s && c0.a === A.a + 1;
+  let pend = null;
+  if (!isNext && !TRK.relock) {
+    const cross = c0.s !== A.s || TRK.reloc;
+    const sh = AN.shared(A, A.wLast, c0, cross ? Math.max(0, c0.w - 6) : c0.w, cross ? c0.w + 10 : Math.max(c0.w, c.w));
+    if (sh) pend = { kind: "slip", V: A, sh, cross };
+    else if (c0.s === A.s && c0.a >= A.a + 2 && c0.a <= A.a + 4 && done && c0.w <= 1 && !AN.sameStart(A.s, A.a + 1, c0.a)) pend = { kind: "skip", V: A };
+  }
+  VCUR = newV(c0, { s: A.s, a: A.a, done: done && isNext }, c);
+  if (!pend) { closeVerse(A, isNext ? c0 : null); return; }
+  PEND = { ...pend, B: VCUR, w: c0.w };
+  if (pend.kind === "skip") closeVerse(A, null);
+  // changement de sourate (le suivi a dû chercher ailleurs : preuve forte), ou 3 mots communs ou plus : confirmé tout de suite
+  if (pend.kind === "slip" && (pend.cross || pend.sh.k >= 3)) resolvePend(true);
+}
+function resolvePend(ok) {
+  const P = PEND; if (!P) return;
+  PEND = null;
+  if (P.kind === "slip") {
+    if (ok) {
+      const A = P.V, B = P.B, sh = P.sh, WA = verseWords(A.s, A.a), WB = verseWords(B.s, B.a), after = sh.divA >= WA.length;
+      const item = { kind: "glisse", to: { s: B.s, a: B.a, w: sh.divB }, said: WB.slice(sh.divB, sh.divB + 3).map(x => x[2]).join(" "),
+        shared: WA.slice(Math.max(0, sh.divA - sh.k), sh.divA).map(x => x[2]).join(" "), expected: after ? "" : WA.slice(sh.divA, sh.divA + 3).map(x => x[2]).join(" "), after };
+      const w = after ? WA.length - 1 : sh.divA;
+      A.extra = [{ w, item }];
+      post({ t: "slip", s: A.s, a: A.a, w, to: item.to, said: item.said, shared: item.shared, expected: item.expected, after, aw: ayahWords(A.s, A.a) });
+      if (DBG) console.log("RECO glissement", A.s + ":" + A.a + ":" + w, "→", B.s + ":" + B.a + ":" + sh.divB, "mots communs", sh.k);
+    }
+    closeVerse(P.V, null);
+  } else if (ok) {
+    post({ t: "skipv", s: P.V.s, from: P.V.a + 1, to: P.B.a - 1 });
+    if (DBG) console.log("RECO verset(s) sauté(s)", P.V.s + ":" + (P.V.a + 1) + "–" + (P.B.a - 1));
+  }
+}
+function endTrack() {
+  if (PEND) resolvePend(PEND.kind === "skip" ? VCUR === PEND.B && VCUR.wMax >= 2 : VCUR === PEND.B && VCUR.wMax > PEND.w);
+  if (VCUR) closeVerse(VCUR, null);
+  VCUR = null; SW = null; TRK.tr = null; TRK.i = 0;
+}
+// une tentative est finie : on l'analyse. next = premier son du verset suivant (s'il enchaîne sur le suivant)
+function closeVerse(V, next) {
+  if (!V || V.closed) return;
+  V.closed = true;
+  const nw = ayahWords(V.s, V.a).length;
+  // le suivi n'est passé par là qu'un instant : rien à juger
+  if (V.wMax - V.w0 < 1 && V.gl - V.ga < 1.5 * 16000 && nw > 3 && !(V.extra && V.extra.length)) return;
+  const needEnd = !!next && next.w <= 1;
+  const needStart = !!(V.prev && V.prev.done && V.prev.s === V.s && V.prev.a === V.a - 1);
+  diagVerse(V, { needStart, needEnd, nextG: needEnd ? next.g : null });
 }
 
 // où en est le récitant : dernier son reconnu -> mot (et part du mot) dans le texte, et à quel instant
@@ -371,109 +494,30 @@ function zip(files) { // archive .zip sans compression
   return new Blob([...parts, ...cen, new Uint8Array(end.buffer)], { type: "application/zip" });
 }
 
-/* ---------- diagnostic en direct : à la fin de chaque verset, quelle voyelle / quelle lettre / quel mot ---------- */
-// écriture phonétique du modèle -> texte lisible (lettres doublées = chadda, voyelles longues simplifiées)
-function phonText(ph) {
-  return (ph || "").replace(/ۦ+/g, "ي").replace(/ۥ+/g, "و").replace(/ا{2,}/g, "ا").replace(/ں+/g, "ن").replace(/۾+/g, "م").replace(/[ڇؙۜ]/g, "")
-    .replace(/([بتثجحخدذرزسشصضطظعغفقكلمنهوي])\1+/g, "$1ّ");
-}
-const collapse = ph => (ph || "").replace(/[ڇؙۜ]/g, "").replace(/(.)\1+/g, "$1");
-let LEXC = null;
-function lexNear(ph, exact) { // mot du Coran le plus proche de ce qui a été entendu (durées ignorées)
-  if (!ph) return null;
-  if (!LEXC) { LEXC = new Map(); for (const [k, v] of lexicon()) { const c = collapse(k); if (!LEXC.has(c)) LEXC.set(c, v); } }
-  const c = collapse(ph); let hit = LEXC.get(c);
-  if (!hit && !exact && c.length >= 4) { let bd = 2; for (const [k, v] of LEXC) { if (Math.abs(k.length - c.length) > 1) continue; const e = VX.editDistance(k, c); if (e < bd) { bd = e; hit = v; } } }
-  return hit ? verseWords(hit[0], hit[1])[hit[2]][2] : null;
-}
-// mot changé : ce qu'il a dit (en clair si c'est un mot du Coran), et le mot entier qu'il a dit à la place si on le retrouve
-function changeItem(x, W) {
-  const w = W[x.w], ph = w ? w[1] : "", pairs = x.pairs || [[x.heard, x.expected]];
-  let word = null, alt = ph, at = 0, ok = !!ph;
-  for (const [h, e] of pairs) { const i = alt.indexOf(e, at); if (i < 0) { ok = false; break; } alt = alt.slice(0, i) + h + alt.slice(i + e.length); at = i + h.length; }
-  if (ok) { const t = lexNear(alt); if (t && collapse(alt) !== collapse(ph) && t !== w[2]) word = t; }
-  const start = x.w === 0 && ph.startsWith(pairs[0][1]);
-  const heard = pairs.map(([h]) => lexNear(h, true) || phonText(h)).join(" … ");
-  return { kind: "change", heard, expected: pairs.map(([, e]) => phonText(e)).join(" … "), word, start };
-}
-let LEX = null, MORPHO = null, morphoP = null;
-function lexicon() { // tous les mots du Coran (forme prononcée) -> première occurrence
-  if (LEX) return LEX;
-  LEX = new Map();
-  raw.surahs.forEach(S => S.ayahs.forEach(A => A.w.forEach((w, i) => { if (!LEX.has(w[1])) LEX.set(w[1], [S.n, A.n, i]); })));
-  return LEX;
-}
+/* ---------- diagnostic : à la fin de chaque tentative d'un verset, quelle voyelle / quelle lettre / quel mot ---------- */
+let MORPHO = null, morphoP = null;
 async function morpho() {
   if (MORPHO) return MORPHO;
-  if (!morphoP) morphoP = fetch("data/morpho.json?v=17").then(r => r.ok ? r.json() : null).catch(() => null);
+  if (!morphoP) morphoP = fetch("data/morpho.json?v=18").then(r => r.ok ? r.json() : null).catch(() => null);
   MORPHO = await morphoP; return MORPHO;
 }
-const morphOf = (M, s, a, w) => { try { const x = M[s - 1][a - 1]; return x ? x[w] : null; } catch (_) { return null; } };
-async function diagVerse(V, gEnd) {
+// ctx : { needStart (le verset d'avant vient d'être fini), needEnd (il enchaîne sur le suivant), nextG (début du suivant) }
+async function diagVerse(V, ctx = {}) {
   try {
-    const g0 = V.ga - 3200, g1 = gEnd + 8000, from = Math.max(0, RING.n - RING.cap), idx = [];
+    const g0 = V.ga - 3200;
+    let g1 = V.gl + 8000;
+    // il enchaîne sur le verset suivant : on s'arrête juste avant son début (sinon on le prendrait pour une fin changée)
+    if (ctx.nextG != null) g1 = Math.max(V.gl + 1600, Math.min(g1, ctx.nextG - 1280));
+    const from = Math.max(0, RING.n - RING.cap), idx = [];
     for (let n = from; n < RING.n; n++) { const k = n % RING.cap; if (RING.g[k] >= g0 && RING.g[k] <= g1) idx.push(k); }
     if (idx.length < 10) return;
-    const T = idx.length, lp = new Float32Array(T * 251);
-    idx.forEach((k, t) => lp.set(RING.lp.subarray(k * 251, (k + 1) * 251), t * 251));
-    const W = verseWords(V.s, V.a), units = VX.verseUnits(W.map(z => z[1]));
-    const d = VX.diagnose(lp, T, units);
-    // alignement du texte sur ce qui a été entendu : mots oubliés ou ajoutés, hamza, idghâm du tanwin
-    let al = null, gp = [];
-    try { al = DUR.forceAlign(lp, T, units.ids); gp = DUR.gaps(lp, T, units, al).filter(x => x.sure); if (DBG && gp.length) console.log("RECO écarts", V.s + ":" + V.a, JSON.stringify(gp)); } catch (err) { if (DBG) console.log("RECO écarts", err); }
-    // durée des madds et des ghunna, mesurée sur ta voix, à ton rythme
-    let dur = null;
-    try {
-      const en = new Float32Array(T); idx.forEach((k, t) => { en[t] = enAt(RING.g[k]); });
-      const r = DUR.measure(lp, T, units, RATE, en, al);
-      dur = r.unit ? r.items.map(x => ({ w: x.w, kind: x.kind, exp: x.exp, got: x.got, raw: x.raw, verdict: x.verdict, sure: x.sure, end: x.end, pause: x.pause })) : null;
-      if (DBG) console.log("RECO durées", V.s + ":" + V.a, JSON.stringify(r.unit), JSON.stringify(dur));
-    } catch (err) { if (DBG) console.log("RECO durées", err); }
-    const aw = W.map(z => z[2]);
-    // les « en trop » viennent surtout du verset voisin ou d'une reprise : on ne les signale pas
-    const words = d.words.map(z => ({ w: z.w, text: W[z.w] && W[z.w][2], changed: z.changed, heard: z.heardUnits, items: (z.changed ? z.items : z.items.filter(i => !i.weak)).filter(i => i.kind !== "ajout") })).filter(z => z.items.length);
-    // plusieurs mots manquants d'affilée : c'est un saut de passage (ou le suivi qui s'est avancé), pas une faute de mot
-    const allOm = z => z.items.every(i => i.kind === "oubli"), om = new Set(words.filter(allOm).map(z => z.w)), drop = new Set();
-    for (const w of om) { let a = w, b = w; while (om.has(a - 1)) a--; while (om.has(b + 1)) b++; if (b - a + 1 >= 3) for (let k = a - 1; k <= b + 1; k++) drop.add(k); }
-    if (drop.size) for (let i = words.length - 1; i >= 0; i--) if (drop.has(words[i].w)) words.splice(i, 1);
-    // écarts vus par l'alignement (sûrs) : ils complètent ou remplacent ceux du décodage
-    const ITEM = { "mot-oublie": x => ({ kind: "oubli", expected: W[x.w] && W[x.w][2] }),
-      change: x => changeItem(x, W), debut: x => changeItem(x, W),
-      chadda: x => ({ kind: "chadda", heard: phonText(x.heard), expected: phonText(x.expected) }),
-      lettre: x => ({ kind: "lettre", heard: phonText(x.heard), expected: phonText(x.expected), twin: true }), "lettre-oubliee": x => ({ kind: "lettre", heard: "", expected: x.expected, missing: true }), hamza: x => ({ kind: "hamza", expected: x.expected }), idgham: x => ({ kind: "idgham", heard: x.heard, expected: x.expected }), ajout: x => ({ kind: "ajout", heard: x.heard }) };
-    // plusieurs morceaux changés dans le même mot : un seul « mot changé », pour retrouver le mot entier qu'il a dit
-    const ch = new Map(); for (const x of gp) if (x.kind === "change" || x.kind === "debut") { if (!ch.has(x.w)) ch.set(x.w, { ...x, pairs: [] }); ch.get(x.w).pairs.push([x.heard, x.expected]); }
-    gp = gp.filter(x => x.kind !== "change" && x.kind !== "debut").concat([...ch.values()]);
-    for (const x of gp) {
-      const it = ITEM[x.kind] && ITEM[x.kind](x); if (!it) continue;
-      let z = words.find(q => q.w === x.w);
-      if (!z) { z = { w: x.w, text: W[x.w] && W[x.w][2], changed: x.kind === "mot-oublie", heard: "", items: [] }; words.push(z); }
-      if (x.kind === "mot-oublie" || x.kind === "change" || x.kind === "debut") {
-        if (x.kind === "mot-oublie" || !z.items.some(i => i.kind === "change")) { z.items = z.items.filter(i => ["chadda", "hamza"].includes(i.kind)); z.alt = null; }
-        const prev = z.items.find(i => i.kind === "change");
-        if (prev && it.kind === "change") { prev.heard += " " + it.heard; prev.expected += " " + it.expected; if (it.word) prev.word = it.word; }
-        else z.items.unshift(it);
-        z.changed = true;
-      }
-      else if (!z.items.some(i => i.kind === it.kind && i.expected === it.expected && i.heard === it.heard)) z.items.push(it);
-    }
-    words.sort((a, b) => a.w - b.w);
-    if (!words.length) { post({ t: "diag", s: V.s, a: V.a, words: [], dur, aw }); return; }
-    // un autre mot du Coran ? (souvent : un verset qui ressemble)
-    const L = lexicon(), M = words.some(z => z.changed) ? await morpho() : null;
-    for (const z of words) {
-      if (!z.changed || !z.heard) continue;
-      let hit = L.get(z.heard);
-      if (!hit) { // le plus proche, s'il est vraiment proche
-        let best = null, bd = 3;
-        for (const [k, v] of L) { if (Math.abs(k.length - z.heard.length) > 2) continue; const e = VX.editDistance(k, z.heard); if (e < bd) { bd = e; best = v; } }
-        if (best && bd <= 1) hit = best;
-      }
-      if (hit && !(hit[0] === V.s && hit[1] === V.a && hit[2] === z.w)) {
-        const hw = verseWords(hit[0], hit[1])[hit[2]];
-        if (hw && hw[1] !== W[z.w][1]) z.alt = { s: hit[0], a: hit[1], w: hit[2], text: hw[2], m: M ? morphOf(M, hit[0], hit[1], hit[2]) : null, m0: M ? morphOf(M, V.s, V.a, z.w) : null };
-      }
-    }
-    post({ t: "diag", s: V.s, a: V.a, words, dur, aw });
+    const T = idx.length, lp = new Float32Array(T * 251), en = new Float32Array(T);
+    idx.forEach((k, t) => { lp.set(RING.lp.subarray(k * 251, (k + 1) * 251), t * 251); en[t] = enAt(RING.g[k]); });
+    const r = await AN.analyze({ s: V.s, a: V.a, lp, T, energy: en, rate: RATE, needStart: ctx.needStart, needEnd: ctx.needEnd, extra: V.extra || [], debug: DBG });
+    const nw = r.aw.length;
+    // mots jugés par cette tentative (l'écran garde ce qui avait été vu ailleurs dans le verset)
+    const range = [ctx.needStart ? 0 : Math.max(0, V.w0), ctx.needEnd ? nw - 1 : Math.min(nw - 1, V.wMax)];
+    if (DBG) console.log("RECO diag", V.s + ":" + V.a, JSON.stringify(range), ctx.needStart ? "début attendu" : "", ctx.needEnd ? "fin attendue" : "", JSON.stringify(r.words.map(z => [z.w, z.items.map(i => i.kind).join("+")])));
+    post({ t: "diag", s: V.s, a: V.a, words: r.words, dur: r.dur, aw: r.aw, pz: r.pz, range });
   } catch (err) { if (DBG) console.log("RECO diag", err); }
 }
