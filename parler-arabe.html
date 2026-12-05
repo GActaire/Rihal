@@ -173,6 +173,7 @@
 
 <div id="toast"></div>
 
+<script src="data/medine.js?v=20"></script>
 <script>
 (() => {
   const LS = 'rihal_parler_arabe_v1';
@@ -192,8 +193,28 @@
   if(!S.hist) S.hist = { conv: S.history || [] };
   const MODES = { conv: 'Conversation', cours: 'Cours', vocab: 'Vocabulaire', exos: 'Exercices' };
   const MODE = (() => { const m = new URLSearchParams(location.search).get('mode'); return MODES[m] ? m : 'conv'; })();
+  // leçon ciblée depuis la page d'une leçon (onglet Arabe de Rihal) : ?t=tome&l=leçon
+  const QP = new URLSearchParams(location.search), FT = +QP.get('t') || 0, FL = +QP.get('l') || 0;
+  const FOCUS = TOMES[FT] && FL >= 1 && FL <= TOMES[FT] ? { t: FT, l: FL } : null;
   const L = () => Math.max(1, Math.min(TOMES[S.tome], S.lessons[S.tome] || 1));
-  const hist = () => (S.hist[MODE] = S.hist[MODE] || []);
+  const FT_ = () => FOCUS ? FOCUS.t : S.tome, FL_ = () => FOCUS ? FOCUS.l : L();
+  const HK = MODE + (FOCUS ? ':' + FOCUS.t + ':' + FOCUS.l : '');
+  if(FOCUS){ // retour vers la page de la leçon, et les autres activités restent sur cette leçon
+    const b = document.querySelector('a[href="./#arabe"]'); if(b){ b.href = './#arabe/' + FOCUS.t + '/' + FOCUS.l; b.lastChild.textContent = 'Leçon ' + FOCUS.l; }
+    document.querySelectorAll('#modes a').forEach(a => { a.href = '?mode=' + a.dataset.m + '&t=' + FOCUS.t + '&l=' + FOCUS.l; });
+  }
+  const hist = () => (S.hist[HK] = S.hist[HK] || []);
+  // la fiche de la leçon (fiches Rihal du tome 1, ou celles préparées par l'IA pour les tomes 2 et 3)
+  function lessonSheet(){
+    const t = FT_(), n = FL_();
+    let Ld = null;
+    try { Ld = (window.MEDINE && window.MEDINE[t] || []).find(x => x.n === n) || null; } catch(e){}
+    if(!Ld){ try { Ld = (JSON.parse(localStorage.getItem('rihal_medine_ia_v1')) || {})[t + ':' + n] || null; } catch(e){} }
+    if(!Ld) return '';
+    const f = (Ld.f || []).map(b => '- ' + b[0] + (b[1] ? ' : ' + b[1] : '') + ((b[2] || []).length ? ' Ex. : ' + b[2].map(e => e[0] + ' (' + e[1] + ')').join(' ; ') : '')).join('\n');
+    const v = (Ld.v || []).map(x => x.a + ' = ' + x.f).join(' ; ');
+    return `\n\nCONTENU DE LA LEÇON ${n} DU TOME ${t} (fiche de l'élève) :\n${f}\nMots de la leçon : ${v}`;
+  }
   const isAr = t => /[\u0600-\u06FF]/.test(t || '');
   const arOnly = t => ((t || '').match(/[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF][\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF\s،؟!.]*/g) || []).join(' … ');
 
@@ -365,8 +386,8 @@
   }
 
   function level(){
-    const t = S.tome;
-    return t === 1 ? `les leçons 1 à ${L()} du tome 1` : `tout le tome 1${t === 3 ? ', tout le tome 2' : ''} et les leçons 1 à ${L()} du tome ${t}`;
+    const t = Math.max(S.tome, FOCUS ? FOCUS.t : 0), l = FOCUS && FOCUS.t === t ? Math.max(FOCUS.l, t === S.tome ? L() : 0) : L();
+    return t === 1 ? `les leçons 1 à ${l} du tome 1` : `tout le tome 1${t === 3 ? ', tout le tome 2' : ''} et les leçons 1 à ${l} du tome ${t}`;
   }
   function systemPrompt(){
     const who = `Yt, un étudiant francophone qui apprend l'arabe avec la méthode de Médine (Durûs al-lugha al-ʿarabiyya, Dr V. Abdur Rahim). Il a étudié ${level()}.${S.extra.trim() ? ' Thèmes / mots qu\'il veut travailler en ce moment : ' + S.extra.trim() + '.' : ''}`;
@@ -374,7 +395,7 @@
     const dict = `- Ses messages viennent souvent d'une dictée vocale : l'absence de harakat et les erreurs évidentes de transcription ne sont pas des fautes.`;
     if(MODE === 'cours') return `Tu es le professeur d'arabe de ${who}
 
-BUT : lui faire comprendre le point de grammaire principal de la leçon ${L()} du tome ${S.tome}, puis vérifier qu'il l'a compris.
+BUT : lui faire comprendre le point de grammaire principal de la leçon ${FL_()} du tome ${FT_()}, puis vérifier qu'il l'a compris.${lessonSheet()}
 
 RÈGLES :
 - Explique en français simple et chaleureux (tutoiement), en quelques phrases courtes. Ne recopie pas le livre : utilise tes propres exemples.
@@ -390,7 +411,7 @@ ${fmt}
 - "erreurs" : les erreurs de SON DERNIER message (court : « ce qu'il a dit » → « forme correcte » + la règle). Liste vide sinon.`;
     if(MODE === 'vocab') return `Tu es le professeur d'arabe de ${who}
 
-BUT : lui faire retenir le vocabulaire de ses leçons (surtout la leçon ${L()} du tome ${S.tome} et les précédentes).
+BUT : lui faire retenir le vocabulaire de ses leçons (surtout la leçon ${FL_()} du tome ${FT_()} et les précédentes).${lessonSheet()}
 
 RÈGLES :
 - UNE question à la fois, très courte. Varie : un mot français → il le dit en arabe ; un mot arabe vocalisé → il donne le sens ; le pluriel ou le féminin d'un mot ; une mini-phrase à traduire.
@@ -405,12 +426,12 @@ ${fmt}
 - "erreurs" : ses erreurs dans son DERNIER message (« ce qu'il a dit » → « bonne réponse »). Liste vide sinon.`;
     if(MODE === 'exos') return `Tu es le professeur d'arabe de ${who}
 
-BUT : des exercices courts, du même genre que ceux de la leçon ${L()} du tome ${S.tome} (et des précédentes) : mettre au féminin, au pluriel ou au duel, compléter avec le bon mot, mettre le bon cas (i'râb), accorder l'adjectif, conjuguer, transformer une phrase, traduire une petite phrase.
+BUT : des exercices courts, du même genre que ceux de la leçon ${FL_()} du tome ${FT_()} (et des précédentes) : mettre au féminin, au pluriel ou au duel, compléter avec le bon mot, mettre le bon cas (i'râb), accorder l'adjectif, conjuguer, transformer une phrase, traduire une petite phrase.
 
 RÈGLES :
 - UN exercice à la fois : la consigne en français (une phrase), puis la phrase arabe entièrement vocalisée.
 - Après sa réponse : ✓ ou ✗, la bonne forme vocalisée, la règle en une phrase, puis l'exercice suivant (varie le type). Tiens le score.
-- Ne recopie pas les exercices du livre : invente-en de semblables. Reste dans le vocabulaire et la grammaire de ${level()}.
+- Ne recopie pas les exercices du livre : invente-en de semblables. Reste dans le vocabulaire et la grammaire de ${level()}.${lessonSheet()}
 ${dict}
 
 ${fmt}
@@ -530,7 +551,7 @@ ${fmt}
     $('bilanDlg').showModal();
     const transcript = hist().map(h => (h.role === 'me' ? 'MOI : ' : 'TOI : ') + h.text).join('\n');
     const notes = mine.flatMap(h => h.errs || []);
-    const what = { conv: 'notre conversation en arabe', cours: 'notre cours (leçon ' + L() + ' du tome ' + S.tome + ')', vocab: 'mon entraînement au vocabulaire', exos: 'ma séance d\'exercices' }[MODE];
+    const what = { conv: 'notre conversation en arabe', cours: 'notre cours (leçon ' + FL_() + ' du tome ' + FT_() + ')', vocab: 'mon entraînement au vocabulaire', exos: 'ma séance d\'exercices' }[MODE];
     const prompt = `Voici ${what}. Je suis l'apprenant (méthode de Médine : ${level()}).
 
 ${transcript}
@@ -587,8 +608,8 @@ Mes messages viennent souvent d'une dictée vocale : ne compte pas l'absence de 
       }
       chat.appendChild(d);
     });
-    $('ttl').textContent = MODE === 'cours' ? 'Cours · leçon ' + L() : MODES[MODE];
-    $('lvl').textContent = 'Médine · tome ' + S.tome + ' · leçon ' + L();
+    $('ttl').textContent = MODE === 'cours' ? 'Cours · leçon ' + FL_() : FOCUS ? MODES[MODE] + ' · leçon ' + FL_() : MODES[MODE];
+    $('lvl').textContent = 'Médine · tome ' + FT_() + ' · leçon ' + FL_();
     document.querySelectorAll('#modes a').forEach(a => a.classList.toggle('on', a.dataset.m === MODE));
     $('btnOral').classList.toggle('on', !!S.oral);
     $('btnOral').textContent = S.oral ? 'Oral : activé' : 'Oral : coupé';
@@ -642,7 +663,7 @@ Mes messages viennent souvent d'une dictée vocale : ne compte pas l'absence de 
   $('btnNew').onclick = () => {
     if(hist().some(h => h.role === 'me') && !confirm('Tout recommencer ? (fais le bilan avant si tu veux tes corrections)')) return;
     stopListening(); if('speechSynthesis' in window) speechSynthesis.cancel();
-    S.hist[MODE] = []; S.bilan = ''; save(); render();
+    S.hist[HK] = []; S.bilan = ''; save(); render();
     if(S.key) aiTurn();
   };
   $('btnSend').onclick = send;

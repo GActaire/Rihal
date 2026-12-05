@@ -512,6 +512,108 @@ details.more[open]{display:flex;flex-direction:column;gap:10px}
 
 @media (max-width:560px){.h-stats{grid-template-columns:repeat(2,1fr)}.grid{grid-template-columns:1fr}.rule-row{grid-template-columns:1fr 60px 40px}.beat-row{grid-template-columns:70px 1fr auto}.mean-btn span{display:none}.mean-btn{padding:0 10px}.bar-prog{display:none}.lt h1{font-size:31px}.word{font-size:34px}.cmp-col bdi{font-size:26px}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+
+/* ===== v23 : apprendre verset par verset ===== */
+.learn-btn.on{background:var(--accent);color:#fff}.learn-btn.on svg{color:#fff}
+.learn-btn:disabled{opacity:.4}
+.hifz-bar.lv{gap:10px}
+.lv-x{border:0;background:var(--fill);color:var(--accent);font:600 14px var(--f-ui);border-radius:999px;padding:7px 14px;cursor:pointer}
+.lv-prog{display:flex;gap:14px;align-items:center}
+.lv-ring{--p:0;flex:none;width:76px;height:76px;border-radius:50%;border:0;cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;background:radial-gradient(closest-side,var(--surface) 78%,transparent 79% 100%),conic-gradient(var(--accent) calc(var(--p)*1%),var(--fill) 0);color:var(--ink)}
+.lv-ring b{font-size:24px;font-weight:800;line-height:1;font-variant-numeric:tabular-nums}
+.lv-ring span{font-size:12px;color:var(--muted);font-weight:600}
+.lv-ring.full{background:radial-gradient(closest-side,var(--surface) 78%,transparent 79% 100%),conic-gradient(var(--ok) 100%,var(--fill) 0)}
+.lv-phases{display:flex;flex-direction:column;gap:4px;flex:1;min-width:0}
+.lv-ph{display:flex;flex-direction:column;border-radius:10px;padding:5px 10px;background:var(--fill-2);color:var(--muted)}
+.lv-ph b{font-size:13px;font-weight:700}.lv-ph span{font-size:12px}
+.lv-ph.on{background:var(--accent-soft);color:var(--ink)}.lv-ph.on b{color:var(--accent)}
+.lv-ph.done{opacity:.6}.lv-ph.done b::after{content:" ✓";color:var(--ok)}
+.lv-sense{background:var(--surface-2);border-radius:12px;padding:8px 10px 4px}
+.lv-fr{font-size:14.5px;line-height:1.5;margin-bottom:6px}
+.lv-recs{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.lv-l{font-size:13px;color:var(--muted);font-weight:600;margin-right:2px}
+.lv-recs .chip{padding:6px 11px;font-size:12.5px}
+.lv-set summary{font-size:13px;color:var(--muted);cursor:pointer;padding:2px 0}
+.lv-set .seg{margin:8px 0}
+.lv-strict{display:flex;gap:8px;align-items:flex-start;font-size:13.5px;color:var(--ink)}
+.lv-strict input{margin-top:3px;accent-color:var(--accent)}
+.wbw-note{font-size:12px;color:var(--muted);margin:-4px 0 6px}
+.wbw-tr.en{font-style:italic;opacity:.8}
+.lv-card{background:var(--surface);border-radius:var(--r);padding:14px 16px;display:flex;flex-direction:column;gap:10px}
+.lv-card-h{display:flex;justify-content:space-between;gap:12px;align-items:flex-start}
+.lv-card-h b{display:block;font-size:17px}.lv-card-h span{font-size:13.5px;color:var(--muted)}
+.lv-card-ico{flex:none;background:var(--accent-soft);color:var(--accent)!important;font-weight:800;border-radius:12px;padding:8px 10px;font-size:15px!important}
+.lv-row{display:flex;align-items:center;gap:12px;border:0;background:var(--surface-2);border-radius:12px;padding:10px 12px;text-align:left;color:var(--ink);font:inherit;cursor:pointer;width:100%}
+.lv-row .c-main{flex:1}
+.lv-mini{flex:none;width:64px;height:6px;border-radius:999px;background:var(--fill);overflow:hidden}.lv-mini i{display:block;height:100%;background:var(--accent)}
+.lv-q{width:100%;border:0;background:var(--fill);border-radius:10px;padding:10px 12px;font:500 16px var(--f-ui);color:var(--ink)}
+.lv-list{display:flex;flex-direction:column;gap:6px}
+/* ===== v23 : onglet Arabe — leçons, fiches, cartes ===== */
+.ar-seg{margin-top:2px}
+.ar-where{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.ar-lesson .al-n{flex:none;width:30px;height:30px;border-radius:9px;display:grid;place-items:center;background:var(--accent-soft);color:var(--accent);font-weight:800;font-size:14px}
+.ar-lesson.cur .al-n{background:var(--accent);color:#fff}
+.ar-lesson.later .al-n{background:var(--fill);color:var(--muted)}
+.ar-lesson .c-main b{font-size:15px}
+.al-k{font-family:var(--f-ar);font-size:19px!important;color:var(--ink)!important;line-height:1.5}
+.al-p{flex:none;font-size:12px;font-weight:700;color:var(--muted);background:var(--fill-2);border-radius:999px;padding:3px 8px;font-variant-numeric:tabular-nums}
+.al-p.full{color:var(--ok);background:var(--ok-soft)}
+.ar-back{color:var(--accent);text-decoration:none;font:500 17px var(--f-ui);padding:4px 0}
+.ar-ia-note{font-size:13.5px;background:var(--pron-soft);border-radius:12px;padding:10px 12px}
+.fiche{display:flex;flex-direction:column;gap:10px}
+.fi-b{background:var(--surface);border-radius:var(--r);padding:12px 14px;display:flex;flex-direction:column;gap:6px}
+.fi-h{font-size:16px;line-height:1.5}
+.fi-p{font-size:14.5px;color:var(--ink);line-height:1.55}
+.fi-ex{display:flex;flex-direction:column;gap:4px;margin-top:2px}
+.fi-e{display:flex;flex-direction:column;align-items:stretch;gap:0;border:0;background:var(--surface-2);border-radius:10px;padding:6px 12px;cursor:pointer;text-align:left;font:inherit;color:var(--ink)}
+.fi-ar{font-family:var(--f-ar);font-size:22px;line-height:1.8;text-align:right}
+.fi-fr{font-size:13px;color:var(--muted)}
+.ar-go{align-self:flex-start}
+.mini-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:8px}
+.mini{border:0;background:var(--surface);border-radius:14px;padding:10px 6px 8px;display:flex;flex-direction:column;align-items:center;gap:4px;cursor:pointer;color:var(--ink);font:inherit;min-height:118px;position:relative}
+.mini.seen::after{content:"";position:absolute;top:8px;right:8px;width:7px;height:7px;border-radius:50%;background:var(--ok)}
+.mini-ar{font-family:var(--f-ar);font-size:20px;line-height:1.6}
+.mini-fr{font-size:12px;color:var(--muted);text-align:center;display:none}
+.mini.open .mini-fr{display:block}
+.mini-txt{font-size:12.5px;color:var(--muted);text-align:center;min-height:44px;display:grid;place-items:center;padding:0 4px}
+.ar-nav{justify-content:space-between}
+.ar-nav .btn{text-decoration:none}
+.fc-img{display:grid;place-items:center;line-height:1.1;text-align:center;font-family:"Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif}
+.fc-img.n1{font-size:120px}.fc-img.n2{font-size:96px}.fc-img.n3{font-size:72px}.fc-img.n5{font-size:44px;letter-spacing:2px}
+.fc-img svg{width:150px;height:150px}
+.fc-img.sm.n1{font-size:44px}.fc-img.sm.n2{font-size:34px}.fc-img.sm.n3{font-size:26px}.fc-img.sm.n5{font-size:16px}.fc-img.sm svg{width:52px;height:52px}
+.fc-hero{background:var(--surface);border-radius:var(--r-lg);padding:16px;display:flex;flex-direction:column;gap:12px}
+.fc-nums{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.fc-nums div{background:var(--surface-2);border-radius:12px;padding:10px;text-align:center}
+.fc-nums b{display:block;font-size:26px;font-weight:800;font-variant-numeric:tabular-nums}
+.fc-nums span{font-size:12.5px;color:var(--muted)}
+.fc-how{font-size:13.5px;color:var(--muted)}
+.ia-key p{font-size:14.5px}
+.ia-row{display:flex;gap:8px}
+.ia-row input{flex:1;min-width:0;border:0;background:var(--fill);border-radius:10px;padding:10px 12px;font:500 15px var(--f-ui);color:var(--ink)}
+body.fc-on{overflow:hidden}
+.fc{position:fixed;inset:0;z-index:30;background:var(--bg);display:flex;flex-direction:column;padding:calc(10px + env(safe-area-inset-top,0px)) 18px calc(16px + env(safe-area-inset-bottom,0px));animation:fade .2s}
+.fc-top{display:flex;align-items:center;gap:12px;max-width:640px;width:100%;margin:0 auto}
+.fc-bar{flex:1;height:6px;border-radius:999px;background:var(--fill);overflow:hidden}.fc-bar i{display:block;height:100%;width:0;background:var(--accent);transition:width .3s}
+.fc-left{font:700 14px var(--f-ui);color:var(--muted);min-width:24px;text-align:right;font-variant-numeric:tabular-nums}
+.fc-card{flex:1;max-width:640px;width:100%;margin:14px auto;background:var(--surface);border-radius:24px;box-shadow:var(--shadow);display:flex;align-items:center;justify-content:center;position:relative;padding:22px;overflow:auto;cursor:pointer}
+.fc-tag{position:absolute;top:14px;left:16px;font-size:12px;font-weight:700;color:var(--accent);background:var(--accent-soft);border-radius:999px;padding:3px 9px}
+.fc-front,.fc-back{display:flex;flex-direction:column;align-items:center;gap:12px;text-align:center;width:100%}
+.fc-word{font-family:var(--f-ar);font-size:clamp(44px,9vw,64px);line-height:1.6;border:0;background:none;color:var(--ink);cursor:pointer;padding:0}
+.fc-pl{font-family:var(--f-ar);font-size:24px;color:var(--muted);line-height:1.6}
+.fc-fr{font-size:22px;font-weight:700;letter-spacing:-.01em}
+.fc-ctx{font-family:var(--f-ar);font-size:26px;line-height:1.9;color:var(--ink)}.fc-ctx.big{font-size:32px}
+.fc-tr{font-size:15px;color:var(--muted)}
+.fc-hint{font-size:14px;color:var(--faint);margin-top:6px}
+.fc-src{font-size:12px;color:var(--faint);margin-top:6px}
+.fc-acts{max-width:640px;width:100%;margin:0 auto;display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.fc-show{grid-column:1/-1;padding:15px;font-size:17px}
+.fc-g{border:0;border-radius:14px;padding:10px 4px;display:flex;flex-direction:column;align-items:center;gap:2px;cursor:pointer;font:inherit;color:#fff}
+.fc-g b{font-size:15px}.fc-g span{font-size:12px;opacity:.9}
+.fc-g.g0{background:#ff3b30}.fc-g.g1{background:#ff9500}.fc-g.g2{background:#34c759}.fc-g.g3{background:#0a84ff}
+.fc-end{display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center}
+.fc-end-ico{width:64px;height:64px;border-radius:50%;display:grid;place-items:center;background:var(--ok-soft);color:var(--ok);font-size:34px;font-weight:800}
+.fc-end b{font-size:22px}
 </style>
 </head>
 <body>
@@ -558,7 +660,7 @@ details.more[open]{display:flex;flex-direction:column;gap:10px}
       <div id="voixCard" class="calib vx-card"></div>
     </div>
     <div class="group-h">À propos</div>
-    <div class="group"><div class="cell-box"><p class="foot">Texte du Coran, minutage et mot à mot : quran.com. Audios : everyayah.com. Traduction du sens : Rachid Maach (QuranEnc.com). Police : Amiri Quran (licence OFL). Minutage des récitateurs ajoutés : quran-align, Quranic Universal Audio, quran-word-timings. Analyse grammaticale des mots : Quranic Arabic Corpus (version corrigée mustafa0x, licence GPL). Découpage en pages, juz et hizb : Tanzil (licence CC BY 3.0, tanzil.net). Reconnaissance : modèle Quran-Lab affiné par le projet Tilawa (NPL-1.2), sur l'appareil.</p></div></div>
+    <div class="group"><div class="cell-box"><p class="foot">Texte du Coran, minutage et mot à mot : quran.com. Audios : everyayah.com. Traduction du sens : Rachid Maach (QuranEnc.com). Police : Amiri Quran (licence OFL). Minutage des récitateurs ajoutés : quran-align, Quranic Universal Audio, quran-word-timings. Analyse grammaticale des mots : Quranic Arabic Corpus (version corrigée mustafa0x, licence GPL). Découpage en pages, juz et hizb : Tanzil (licence CC BY 3.0, tanzil.net). Reconnaissance : modèle Quran-Lab affiné par le projet Tilawa (NPL-1.2), sur l'appareil. Mot à mot en français : traduit par l'IA (Gemini, ta clé) à partir de celui de quran.com. Méthode de Médine : fiches et cartes rédigées pour Rihal (tome 1), images = émojis de ton appareil ; tomes 2 et 3 préparés par l'IA.</p></div></div>
     <button id="hifzCard" class="hifz-card" hidden></button>
     <button id="objCard" class="obj-card" hidden></button>
   </section>
@@ -570,7 +672,7 @@ details.more[open]{display:flex;flex-direction:column;gap:10px}
     <header class="bar">
       <button id="back" class="back-btn" aria-label="Retour"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M15.4 5.4 14 4l-8 8 8 8 1.4-1.4L8.8 12z"/></svg><span id="backLbl">Coran</span></button>
       <div class="bar-title"><span id="sName"></span><span id="sAr" class="ar-name"></span></div>
-      <span class="bar-r"><button id="repBtn" class="mean-btn rep-btn" aria-label="Compteur de répétitions"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M7 7h10v3l4-4-4-4v3H5v6h2V7Zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4Z"/></svg><b id="repN">0</b></button><button id="tjBtn" class="mean-btn tj-btn" aria-label="Tajwid en couleurs" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 3a9 9 0 0 0 0 18c.8 0 1.5-.7 1.5-1.5 0-.4-.1-.7-.4-1-.2-.3-.4-.6-.4-1 0-.8.7-1.5 1.5-1.5H16a5 5 0 0 0 5-5c0-4.4-4-8-9-8Zm-5.5 9a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3Zm3-4a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3Zm5 0a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3Zm3 4a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3Z"/></svg><span>Tajwid</span></button><button id="meanBtn" class="mean-btn" aria-label="Sens du verset"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5a.5.5 0 0 0 0 1H20v2H6.5A2.5 2.5 0 0 1 4 18.5v-13ZM9 7v2h7V7H9Zm0 4v2h5v-2H9Z"/></svg><span>Sens</span></button><span id="sProg" class="bar-prog"></span></span>
+      <span class="bar-r"><button id="learnBtn" class="mean-btn learn-btn" aria-label="Apprendre verset par verset"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 3 1 9l11 6 9-4.91V17h2V9L12 3Zm-6.82 9.18v4L12 20l6.82-3.82v-4L12 16l-6.82-3.82Z"/></svg><span>Apprendre</span></button><button id="repBtn" class="mean-btn rep-btn" aria-label="Compteur de répétitions"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M7 7h10v3l4-4-4-4v3H5v6h2V7Zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4Z"/></svg><b id="repN">0</b></button><button id="tjBtn" class="mean-btn tj-btn" aria-label="Tajwid en couleurs" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 3a9 9 0 0 0 0 18c.8 0 1.5-.7 1.5-1.5 0-.4-.1-.7-.4-1-.2-.3-.4-.6-.4-1 0-.8.7-1.5 1.5-1.5H16a5 5 0 0 0 5-5c0-4.4-4-8-9-8Zm-5.5 9a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3Zm3-4a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3Zm5 0a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3Zm3 4a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3Z"/></svg><span>Tajwid</span></button><button id="meanBtn" class="mean-btn" aria-label="Sens du verset"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5a.5.5 0 0 0 0 1H20v2H6.5A2.5 2.5 0 0 1 4 18.5v-13ZM9 7v2h7V7H9Zm0 4v2h5v-2H9Z"/></svg><span>Sens</span></button><span id="sProg" class="bar-prog"></span></span>
     </header>
     <div id="calibBanner" class="calib-banner" hidden><b>Étalonnage en 2 étapes.</b> 1. Reste silencieux 3 secondes : l'application mesure le bruit autour de toi. 2. Récite Al-Fatiha puis Al-Kawthar, calmement : elle apprend ton timbre, ton rythme et ta façon de tenir chaque type de madd. À la fin, tu reçois un rapport complet.</div>
     <div id="hifzBar" class="hifz-bar" hidden></div>
@@ -607,9 +709,12 @@ details.more[open]{display:flex;flex-direction:column;gap:10px}
     </div>
   </div>
 </div>
-<script src="data/meta.js?v=19"></script>
-<script src="plan.js?v=19"></script>
-<script src="search.js?v=19"></script>
-<script src="app.js?v=19"></script>
+<script src="data/meta.js?v=20"></script>
+<script src="plan.js?v=20"></script>
+<script src="search.js?v=20"></script>
+<script src="app.js?v=20"></script>
+<script src="ia.js?v=20"></script>
+<script src="data/medine.js?v=20"></script>
+<script src="arabe.js?v=20"></script>
 </body>
 </html>

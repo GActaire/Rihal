@@ -8,9 +8,9 @@
 //  - arrêts : coupure au milieu d'un mot, et pour chaque passage d'un mot à l'autre la durée du silence (l'écran décide
 //    avec les signes d'arrêt du mushaf : ۘ arrêt obligatoire, ۙ arrêt interdit, et la nature des mots).
 // Fonctionne dans le fil de la reconnaissance (reco.js) et dans les tests (Node).
-import { TOKENS } from "./tilawa/recitation/tokens.js";
-import * as VX from "./voix.js?v=19";
-import * as DUR from "./duree.js?v=19";
+import { TOKENS, BLANK_ID } from "./tilawa/recitation/tokens.js";
+import * as VX from "./voix.js?v=20";
+import * as DUR from "./duree.js?v=20";
 import { SIMILAR_VERSE_RULE, similarVerseEligible, similarVersePick } from "./tilawa/recitation/structural.js";
 
 // écriture phonétique du modèle -> texte lisible (lettres doublées = chadda, voyelles longues simplifiées)
@@ -34,6 +34,24 @@ export function boundWord(m) {
   return false;
 }
 
+// Au début d'un verset, le modèle entend parfois la 1re lettre doublée (« ككَ » pour « كَ ») : la dernière lettre du
+// verset d'avant était la même (« رَكَّبَكْ » puis « كَلَّا »). Une lettre doublée est impossible en tout début de
+// verset : on la compte comme la lettre simple.
+const TID0 = new Map(); TOKENS.forEach((t, i) => TID0.set(t, i));
+function startGeminate(lp, T, ids) {
+  if (!ids.length) return lp;
+  const e = TOKENS[ids[0]], b = e.replace(/[َُِ]+$/, ""), v = e.slice(b.length);
+  if (b.length !== 1) return lp;
+  const gid = TID0.get(b + b + v); if (gid == null) return lp;
+  const NV = TOKENS.length; let out = null;
+  for (let t = 0, seen = 0; t < T && seen < 2; t++) {
+    let bi = 0, bv = -Infinity; for (let k = 0; k < NV; k++) if (lp[t * NV + k] > bv) { bv = lp[t * NV + k]; bi = k; }
+    if (bi === BLANK_ID || bv < Math.log(0.3)) continue;
+    seen++;
+    if (bi === gid) { if (!out) out = lp.slice(); const x = out[t * NV + gid]; out[t * NV + gid] = out[t * NV + ids[0]]; out[t * NV + ids[0]] = x; }
+  }
+  return out || lp;
+}
 export function createAnalyzer(raw, opts = {}) {
   const verseWords = (s, a) => raw.surahs[s - 1].ayahs[a - 1].w;
   const getRules = opts.rules || (() => null);
@@ -116,9 +134,11 @@ export function createAnalyzer(raw, opts = {}) {
   // I = { s, a, lp, T, energy, rate, needStart, needEnd, extra: [{ w, item }], ref (signature du récitateur), level }
   // level : exigence (1 normal, 2 exigeant, 3 très exigeant)
   async function analyze(I) {
-    const { s, a, lp, T } = I;
+    const { s, a, T } = I;
+    let lp = I.lp;
     const W = verseWords(s, a), units = VX.verseUnits(W.map(z => z[1])), aw = W.map(z => z[2]), nw = W.length;
     const ref = I.ref && I.ref.ok && I.ref.n === units.ids.length ? I.ref : null, level = I.level || 2;
+    lp = startGeminate(lp, T, units.ids);
     const d = VX.diagnose(lp, T, units);
     // où tombe chaque lettre dans son mot (pour la montrer dans le texte) : la lettre, et combien de fois elle vient avant
     const sb = t => (t || "").replace(/[َُِۜڇ]/g, "")[0] || "";

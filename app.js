@@ -37,7 +37,7 @@ const saveSettings = p => store.set("settings", { ...settings(), ...p });
 let chapters = [], S = null, cur = 0, ctx = null, playing = null, calibMode = false;
 let wordEls = [], veEls = [], results = [], usrBufs = [];
 let rec = null, listen = null, pendingStart = false;
-const worker = new Worker("worker.js?v=19");
+const worker = new Worker("worker.js?v=20");
 
 /* ---------- petite base locale (IndexedDB) ---------- */
 let dbp = null;
@@ -335,35 +335,7 @@ const AR_ACTS = [
   ["vocab", "Vocabulaire", "Les mots de tes leçons en questions-réponses, à l'oral ou à l'écrit.", "#ff9500", "M12.87 15.07 10.33 12.56l.03-.03A17.5 17.5 0 0 0 14.07 6H17V4h-7V2H8v2H1v2h11.17C11.5 7.92 10.44 9.75 9 11.35 8.07 10.32 7.3 9.19 6.69 8h-2c.73 1.63 1.73 3.17 2.98 4.56l-5.09 5.02L4 19l5-5 3.11 3.11.76-2.04ZM18.5 10h-2L12 22h2l1.12-3h4.75L21 22h2l-4.5-12Zm-2.62 7 1.62-4.33L19.12 17h-3.24Z"],
   ["exos", "Exercices", "Transforme, complète, traduis : corrigé à chaque réponse.", "#af52de", "M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25ZM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83Z"]
 ];
-function renderArabe() {
-  const v = $("arabe"); v.textContent = "";
-  const o = arGet(), max = TOMES[o.tome], L = Math.max(1, Math.min(max, o.lessons[o.tome] || 1));
-  const head = el("header", "lt"); const hl = el("div"); hl.appendChild(el("h1", null, "Arabe")); hl.appendChild(el("p", "lt-sub", "Méthode de Médine : parle, comprends, retiens.")); head.appendChild(hl); head.appendChild(el("span", "lt-ar", "العَرَبِيَّة")); v.appendChild(head);
-  const hero = el("div", "ar-hero"); const ht = el("div"); ht.appendChild(el("b", null, `Tome ${o.tome} · leçon ${L}`)); ht.appendChild(el("span", null, L > 1 ? `Tu as vu les leçons 1 à ${L} : tout ce que propose Rihal reste à ce niveau.` : "Tout ce que propose Rihal reste au niveau de ta leçon.")); hero.appendChild(ht); hero.appendChild(el("span", "ah-ar", "دُرُوسُ اللُّغَةِ")); v.appendChild(hero);
-  // tome et leçon
-  v.appendChild(el("div", "group-h", "Où en es-tu ?"));
-  const g = el("div", "group"), box = el("div", "cell-box");
-  const seg = el("div", "seg"); [1, 2, 3].forEach(t => { const b = el("button", t === o.tome ? "on" : null, "Tome " + t); b.onclick = () => { o.tome = t; arSet(o); renderArabe(); }; seg.appendChild(b); }); box.appendChild(seg);
-  const row = el("div"); row.style.cssText = "display:flex;justify-content:space-between;align-items:center;gap:12px";
-  const lab = el("div", "c-main"); lab.appendChild(el("b", null, "Dernière leçon vue")); lab.appendChild(el("span", null, `sur ${max} dans le tome ${o.tome}`)); row.appendChild(lab);
-  const st = el("div", "stepper"); const minus = el("button", null, "−"), out = el("output", null, String(L)), plus = el("button", null, "+");
-  minus.disabled = L <= 1; plus.disabled = L >= max;
-  minus.onclick = () => { o.lessons[o.tome] = L - 1; arSet(o); renderArabe(); }; plus.onclick = () => { o.lessons[o.tome] = L + 1; arSet(o); renderArabe(); };
-  st.append(minus, out, plus); row.appendChild(st); box.appendChild(row);
-  const pr = el("div", "ar-prog"); for (let k = 1; k <= max; k++) { const i = el("i", k < L ? "on" : k === L ? "cur" : null); i.title = "Leçon " + k; i.onclick = () => { o.lessons[o.tome] = k; arSet(o); renderArabe(); }; i.style.cursor = "pointer"; pr.appendChild(i); } box.appendChild(pr);
-  g.appendChild(box); v.appendChild(g);
-  // activités
-  v.appendChild(el("div", "group-h", "S'entraîner"));
-  const ga = el("div", "group");
-  AR_ACTS.forEach(([mode, t, sub, col, path]) => {
-    const a = el("a", "cell"); a.href = `parler-arabe.html?mode=${mode}`;
-    const ic = el("span", "c-ico"); ic.style.background = col; ic.innerHTML = `<svg viewBox="0 0 24 24"><path fill="currentColor" d="${path}"/></svg>`; a.appendChild(ic);
-    const m = el("span", "c-main"); m.appendChild(el("b", null, t)); m.appendChild(el("span", null, sub)); a.appendChild(m);
-    a.appendChild(el("span", "chev", "›")); ga.appendChild(a);
-  });
-  v.appendChild(ga);
-  v.appendChild(el("p", "group-f", o.key ? "Clé Gemini enregistrée ✓ — elle reste sur ta tablette." : "La première fois, il faudra coller une clé Gemini gratuite (compte Google, 1 minute) : elle reste sur ta tablette."));
-}
+// (l'onglet lui-même : arabe.js — leçons, fiches, cartes illustrées, assistant)
 
 /* ---------- lecture d'une sourate ---------- */
 async function openSurah(id, calib) {
@@ -394,6 +366,8 @@ async function openSurah(id, calib) {
   setStatus(calibMode ? "Étape 1 sur 2 : touche le micro, puis reste silencieux 3 secondes." : H ? (H.step === -1 ? "Lis le sens des versets, puis passe à l'écoute." : H.step === 0 ? "Touche « Écouter »." : "Touche le micro quand tu es prêt.") : asrReady() ? "Touche le micro et récite : Rihal reconnaît le verset tout seul." : "Touche un mot pour choisir le verset de départ, puis le micro.");
   if (keep && rec) beginLocated();
   else if (pendingStart && !calibMode) { pendingStart = false; startRec(); }
+  if (pendingL && pendingL.s === id && !calibMode && !H) { const a = pendingL.a; pendingL = null; startLearn(Math.max(0, Math.min(S.v.length - 1, a - 1))); }
+  $("learnBtn").classList.toggle("on", !!(H && H.mode === "verset")); $("learnBtn").disabled = calibMode || !!(H && H.mode !== "verset");
 }
 function updateRecChip() { $("recLbl").textContent = recInfo(settings().rec).short; }
 
@@ -562,17 +536,18 @@ function asrTick() {
 function asrLightOff() { AL.on = false; AL.vi = -1; if (AL.raf) cancelAnimationFrame(AL.raf); AL.raf = 0; }
 
 /* ---------- écoute d'al-Husary avec la lumière ---------- */
-async function playFrom(vi) {
+// o.rec : récitateur (sinon celui des réglages) ; o.to : dernier verset. Renvoie true si l'écoute est allée au bout.
+async function playFrom(vi, o = {}) {
   stopAll();
   const c = audioCtx(); if (c.resume) c.resume();
   listen = { stop: false };
   setListenUi(true);
-  const L = listen;
-  const endV = H ? H.to : S.v.length - 1;
+  const L = listen, rid = o.rec || settings().rec;
+  const endV = o.to != null ? o.to : H ? H.to : S.v.length - 1;
   for (let v = vi; v <= endV && !L.stop; v++) {
     selectVerse(v, false);
-    setStatus(`${recInfo(settings().rec).short} · verset ${S.v[v].n}`);
-    const p = await prepVerse(v);
+    setStatus(`${recInfo(rid).short} · verset ${S.v[v].n}`);
+    const p = await prepVerse(v, rid);
     if (L.stop) break;
     if (!p) { setStatus("Impossible de charger l'audio du récitateur. Vérifie ta connexion internet."); break; }
     const src = c.createBufferSource(); src.buffer = p.buf; src.connect(c.destination);
@@ -583,7 +558,7 @@ async function playFrom(vi) {
       const tick = () => {
         if (L.stop) return res();
         const f = (c.currentTime - t0) * 100;
-        if (f >= 0) { const wp = wordAtT(p.wt, f, total); if (wp.w >= 0) { const lt = letterIn(ltMap.get(keyOf(v)), wp.w, f); setTarget(v, wp.w, wp.f, lt.l, lt.lf); } }
+        if (f >= 0) { const wp = wordAtT(p.wt, f, total); if (wp.w >= 0) { const lt = letterIn(ltMap.get(keyOf(v, rid)), wp.w, f); setTarget(v, wp.w, wp.f, lt.l, lt.lf); } }
         requestAnimationFrame(tick);
       };
       requestAnimationFrame(tick);
@@ -592,9 +567,12 @@ async function playFrom(vi) {
   }
   if (listen === L) {
     listen = null; setListenUi(false); clearLight();
-    if (H && H.step === 0) { H.listens++; hifzBar(); setStatus(H.listens >= 3 ? "Bien écouté ✓. Passe à « Répéter » quand tu veux." : `Écoute ${H.listens}/3 terminée. Encore une fois ?`, "ok"); }
+    if (H && H.mode === "verset") { H.listens = (H.listens || 0) + 1; if (!H.auto) setStatus("À toi : touche le micro et récite le verset."); }
+    else if (H && H.step === 0) { H.listens++; hifzBar(); setStatus(H.listens >= 3 ? "Bien écouté ✓. Passe à « Répéter » quand tu veux." : `Écoute ${H.listens}/3 terminée. Encore une fois ?`, "ok"); }
     else setStatus("Touche le micro pour réciter.");
+    return true;
   }
+  return false;
 }
 function setListenUi(on) {
   $("listenIco").setAttribute("d", on ? "M7 5h4v14H7zm6 0h4v14h-4z" : "M8 5v14l11-7z");
@@ -1405,7 +1383,9 @@ function openVerse(vi) {
   const acts = el("div", "acts sticky-acts");
   const again = el("button", "btn primary", "Réciter ce verset à nouveau"); again.onclick = () => retryVerse(vi);
   const lst = el("button", "btn", "Écouter le verset"); lst.onclick = () => { if (res.refBuf) play(res.refBuf, 0, res.refBuf.duration); };
-  acts.append(again, lst); body.appendChild(acts);
+  acts.append(again, lst);
+  if (!H) { const lv = el("button", "btn", "L'apprendre (×" + lvGet().goal + ")"); lv.onclick = () => { closeSheet(); startLearn(vi); }; acts.appendChild(lv); }
+  body.appendChild(acts);
 }
 function ring(f) {
   const r = el("div", "ring"); r.style.setProperty("--p", Math.round(f * 100));
@@ -1543,20 +1523,31 @@ function loadFr(s) {
   return frCache.get(s);
 }
 const frText = t => t.replace(/\[\d+\]/g, "").trim();
-function wordChips(V) {
-  const box = el("div", "wbw");
+// mot à mot : en français (traduit une fois par l'IA, gardé sur l'appareil), sinon en anglais (quran.com)
+function wordChips(V, vi) {
+  const box = el("div", "wbw"), trs = [];
   V.w.forEach(x => {
     const c = el("span", "wbw-w");
     c.appendChild(el("span", "wbw-ar", disp(x[0])));
-    if (x[3]) c.appendChild(el("span", "wbw-tr", x[3]));
+    const tr = el("span", "wbw-tr en", x[3] || ""); c.appendChild(tr); trs.push(tr);
     box.appendChild(c);
   });
-  return box;
+  if (vi == null) vi = S ? S.v.indexOf(V) : -1;
+  const note = el("p", "wbw-note");
+  const fill = fr => { if (!fr) return false; fr.forEach((t, i) => { if (trs[i]) { trs[i].textContent = t; trs[i].classList.remove("en"); } }); note.textContent = ""; return true; };
+  if (vi >= 0 && window.wbwFr) {
+    const k = +V.k.slice(0, 3) + ":" + V.n, now = WFR.get(k);
+    if (!(now && !now.then && fill(now))) {
+      if (IA.has()) { note.textContent = "Mot à mot en français : traduction en cours…"; wbwFr(vi).then(fr => { if (!fill(fr)) note.textContent = "Mot à mot en anglais (traduction française indisponible pour l'instant)."; }).catch(e => { note.textContent = `Mot à mot en anglais (${e.message || "traduction impossible"}).`; }); }
+      else note.textContent = "Mot à mot en anglais. Pour l'avoir en français, ajoute ta clé Gemini gratuite (onglet Arabe › Assistant).";
+    }
+  }
+  const wrap = el("div", "wbw-box"); wrap.append(box, note);
+  return wrap;
 }
 function glNote() {
   if (!S || !S.v.some(V => V.w.some(x => x[3]))) return el("p", "h-note", "Le mot à mot s'affichera une fois le texte rechargé avec une connexion internet.");
-  if (/fr/i.test(S.gl)) return null;
-  return el("p", "h-note", "Mot à mot en anglais : quran.com ne le propose pas encore en français. La traduction du verset, elle, est en français.");
+  return null;
 }
 function verseMeaning(vi, fr, open) {
   const V = S.v[vi];
@@ -1567,7 +1558,7 @@ function verseMeaning(vi, fr, open) {
   sm.appendChild(el("span", "mv-fr", t ? frText(t.t) : "Traduction indisponible hors connexion."));
   d.appendChild(sm);
   const ar = el("p", "mv-ar"); ar.textContent = V.w.map(x => disp(x[0])).join(" "); d.appendChild(ar);
-  d.appendChild(wordChips(V));
+  d.appendChild(wordChips(V, vi));
   if (t && t.f) d.appendChild(el("p", "mv-note", t.f));
   return d;
 }
@@ -1578,7 +1569,7 @@ function meaningList(from, to) {
     box.textContent = "";
     for (let vi = Math.max(0, from); vi <= to && vi < S.v.length; vi++) box.appendChild(verseMeaning(vi, fr, vi === from));
     const n = glNote(); if (n) box.appendChild(n);
-    box.appendChild(el("p", "credit", "Traduction du sens : Rachid Maach (QuranEnc.com). Mot à mot : quran.com."));
+    box.appendChild(el("p", "credit", "Traduction du sens : Rachid Maach (QuranEnc.com). Mot à mot : quran.com, mis en français par l'IA."));
   });
   return box;
 }
@@ -1597,7 +1588,7 @@ function openMeaning(vi) {
     pv.disabled = vi === 0; nx.disabled = vi === S.v.length - 1;
     pv.onclick = () => openMeaning(vi - 1); nx.onclick = () => openMeaning(vi + 1);
     acts.append(pv, nx); body.appendChild(acts);
-    body.appendChild(el("p", "credit", "Traduction du sens : Rachid Maach (QuranEnc.com). Mot à mot : quran.com."));
+    body.appendChild(el("p", "credit", "Traduction du sens : Rachid Maach (QuranEnc.com). Mot à mot : quran.com, mis en français par l'IA."));
   });
 }
 
@@ -1745,6 +1736,7 @@ function renderHifz() {
   v.appendChild(sr);
   const pr = el("div", "h-prog"); const fill = el("i"); fill.style.width = Math.max(0.5, st.verses / 6236 * 100).toFixed(2) + "%"; pr.appendChild(fill);
   v.appendChild(pr); v.appendChild(el("p", "h-note", `${(st.verses / 6236 * 100).toFixed(1).replace(".", ",")} % du Coran · ${st.verses} / 6236 versets`));
+  lvCard(v);
 
   v.appendChild(el("h3", "sub-h", "Aujourd'hui"));
   const row = (u, mode, note) => {
@@ -1879,7 +1871,9 @@ function startHifz(id, mode) {
 
 const STEPS_NEW = ["Comprendre", "Écouter", "Répéter", "De mémoire"];
 function hifzBar() {
-  const b = $("hifzBar"); if (!H) { b.hidden = true; $("pages").classList.remove("masked"); return; }
+  const b = $("hifzBar"); b.classList.toggle("lv", !!(H && H.mode === "verset"));
+  if (!H) { b.hidden = true; $("pages").classList.remove("masked"); return; }
+  if (H.mode === "verset") { learnBar(); return; }
   b.hidden = false; b.textContent = "";
   const top = el("div", "hb-top");
   top.appendChild(el("b", null, `${H.mode === "nouveau" ? "Nouveau" : H.mode === "sabqi" ? "Révision récente" : "Révision ancienne"} · v. ${H.from + 1}–${H.to + 1}`));
@@ -1945,6 +1939,7 @@ function logEntry(e) { const h = hz(); h.log.push({ t: Date.now(), ...e }); save
 
 function hifzFinished() {
   if (!H) return;
+  if (H.mode === "verset") { lvFinished(); return; }
   const r = rangeStats();
   if (H.step === 1) {
     if (!r.done) return;
@@ -1991,6 +1986,233 @@ function logFree() {
   let madd = 0, diff = 0; done.forEach(i => results[i].items.forEach(it => { if (isCont(it)) return; if (isMemo(it)) diff++; else if (isBad(it)) madd++; }));
   logEntry({ s: S.id, a: S.v[done[0]].n, b: S.v[done[done.length - 1]].n, mode: "libre", min: Math.min(120, (Date.now() - S.t0) / 6e4), madd, diff });
   S.t0 = Date.now();
+}
+
+/* ---------- apprendre verset par verset : « répéter 30 fois » ----------
+   Pour chaque verset : écoute un récitateur (au choix, en alternance), récite ; Rihal compte les récitations sans oubli.
+   1er tiers : texte sous les yeux ; 2e tiers : de mémoire ; 3e tiers : de mémoire en partant du verset d'avant (on relie).
+   Le compte de chaque verset reste sur l'appareil. */
+const LV_DEF = { goal: 30, recs: [6, 12, 9], strict: false };
+let pendingL = null;
+const lvGet = () => { const o = { ...LV_DEF, ...store.get("lv", {}) }; o.s = o.s || {}; o.recs = (o.recs || []).filter(id => RECITERS.some(r => r.id === id)); if (!o.recs.length) o.recs = [settings().rec]; return o; };
+const lvSet = o => store.set("lv", o);
+const lvCount = (s, a) => ((lvGet().s[s] || {})[a] || 0);
+function lvAdd(s, a, d) { const o = lvGet(); o.s[s] = o.s[s] || {}; o.s[s][a] = Math.max(0, (o.s[s][a] || 0) + d); lvSet(o); return o.s[s][a]; }
+const lvCut = g => [0, Math.round(g / 3), Math.round(2 * g / 3), g];
+const lvPhase = (n, g) => { const c = lvCut(g); return n < c[1] ? 1 : n < c[2] ? 2 : 3; };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+function lvApplyPhase() {
+  const ph = lvPhase(H.n, H.goal), was = H.phase;
+  H.phase = ph; H.step = ph === 1 ? 1 : 2; H.link = ph === 3 && H.from > 0 ? H.from - 1 : H.from;
+  return was && was !== ph;
+}
+function startLearn(vi) {
+  if (!S || calibMode) return;
+  stopAll();
+  const o = lvGet(), V = S.v[vi];
+  H = { mode: "verset", s: S.id, from: vi, to: vi, link: vi, step: 1, n: lvCount(S.id, V.n), goal: o.goal, hints: new Set(), t0: Date.now(), ri: 0, auto: false, listens: 0, weak: [] };
+  lvApplyPhase(); resetRange(); markRange(); hifzBar(); selectVerse(vi, true);
+  $("learnBtn").classList.add("on");
+  setStatus(H.n >= H.goal ? `Verset ${V.n} déjà appris (${H.n} fois) ✓. Tu peux continuer ou passer au suivant.` : "Écoute le verset, puis récite-le : chaque récitation sans oubli compte.");
+}
+function lvExit() {
+  stopAll(); const vi = H ? H.from : cur;
+  H = null; resetRange(); markRange(); hifzBar(); $("pages").classList.remove("masked"); $("learnBtn").classList.remove("on");
+  for (let i = 0; i < results.length; i++) if (results[i]) markVerse(i);
+  selectVerse(vi, false); setStatus("Touche le micro et récite : Rihal reconnaît le verset tout seul.");
+}
+function lvGoto(vi) {
+  if (!H || vi < 0 || vi >= S.v.length) return;
+  stopAll(); H.auto = false;
+  H.from = H.to = vi; H.n = lvCount(S.id, S.v[vi].n); H.goal = lvGet().goal; H.phase = 0; H.listens = 0; H.hints = new Set();
+  lvApplyPhase(); resetRange(); markRange(); hifzBar(); selectVerse(vi, true);
+  setStatus(H.n >= H.goal ? `Verset ${S.v[vi].n} déjà appris ✓.` : `Verset ${S.v[vi].n} : écoute-le, puis récite-le.`);
+}
+function lvNextRec() { const o = lvGet(); const r = o.recs[(H.ri || 0) % o.recs.length]; H.ri = (H.ri || 0) + 1; return r; }
+function lvTip() {
+  const V = S.v[H.from];
+  if (H.n >= H.goal) return `Verset ${V.n} appris : ${H.n} récitations ✓. Passe au suivant, ou récite depuis le début de la sourate pour bien relier.`;
+  if (H.phase === 1) return "Écoute, puis récite avec le texte sous les yeux. Chaque récitation sans oubli compte (les petites fautes de tajwid sont montrées en couleur).";
+  if (H.phase === 2) return "Texte caché : récite de mémoire. Bloqué ? Touche un mot caché pour le voir (cette fois-là ne compte pas).";
+  return H.from > 0 ? `Pour relier : commence au verset ${S.v[H.from - 1].n} et enchaîne avec le ${V.n}, de mémoire.` : "De mémoire, encore quelques fois.";
+}
+function learnBar() {
+  const b = $("hifzBar"); b.hidden = false; b.textContent = ""; b.classList.add("lv");
+  const V = S.v[H.from], o = lvGet(), cut = lvCut(H.goal);
+  const top = el("div", "hb-top");
+  top.appendChild(el("b", null, `Apprendre · verset ${V.n}`));
+  const x = el("button", "lv-x", "Terminer"); x.onclick = lvExit; top.appendChild(x);
+  b.appendChild(top);
+  const pr = el("div", "lv-prog");
+  const rg = el("button", "lv-ring" + (H.n >= H.goal ? " full" : "")); rg.style.setProperty("--p", Math.min(100, Math.round(100 * H.n / H.goal)));
+  rg.appendChild(el("b", null, String(H.n))); rg.appendChild(el("span", null, "/ " + H.goal)); rg.title = "Compter une récitation faite sans le micro";
+  rg.onclick = () => { if (confirm("Ajouter une récitation au compteur (faite sans le micro) ?")) lvCount1(); };
+  pr.appendChild(rg);
+  const ph = el("div", "lv-phases");
+  [["Écoute et répète", "texte sous les yeux"], ["De mémoire", "texte caché"], ["Relie", H.from > 0 ? `en partant du verset ${S.v[H.from - 1].n}` : "de mémoire"]].forEach(([t, sub], i) => {
+    const d = el("div", "lv-ph" + (H.n >= H.goal || H.phase > i + 1 ? " done" : H.phase === i + 1 ? " on" : ""));
+    d.appendChild(el("b", null, `${cut[i] + 1}–${cut[i + 1]} · ${t}`)); d.appendChild(el("span", null, sub)); ph.appendChild(d);
+  });
+  pr.appendChild(ph); b.appendChild(pr);
+  // le sens : traduction du verset et mot à mot (seulement quand le texte est visible)
+  if (H.phase === 1 || H.n >= H.goal) {
+    const sn = el("div", "lv-sense"), fr = el("p", "lv-fr", "…"); sn.appendChild(fr);
+    loadFr(+V.k.slice(0, 3)).then(d => { const t = d && d.find(z => z.n === V.n); fr.textContent = t ? "« " + frText(t.t) + " »" : ""; });
+    sn.appendChild(wordChips(V, H.from));
+    b.appendChild(sn);
+  }
+  // récitateurs (ceux choisis passent à tour de rôle)
+  const rc = el("div", "lv-recs"); rc.appendChild(el("span", "lv-l", "Écouter :"));
+  RECITERS.forEach(r => {
+    const c = el("button", "chip" + (o.recs.includes(r.id) ? " on" : ""), r.short);
+    c.onclick = () => { const q = lvGet(); q.recs = q.recs.includes(r.id) ? q.recs.filter(z => z !== r.id) : [...q.recs, r.id]; if (!q.recs.length) q.recs = [r.id]; lvSet(q); learnBar(); };
+    rc.appendChild(c);
+  });
+  b.appendChild(rc);
+  const acts = el("div", "acts");
+  if (H.n >= H.goal) {
+    const nx = el("button", "btn primary", H.from < S.v.length - 1 ? `Verset ${S.v[H.from + 1].n} ›` : "Sourate finie ✓"); nx.disabled = H.from >= S.v.length - 1; nx.onclick = () => lvGoto(H.from + 1); acts.appendChild(nx);
+    const c0 = lvChainStart();
+    if (c0 < H.from) { const ch = el("button", "btn", `Tout réciter (v. ${S.v[c0].n}–${V.n})`); ch.onclick = () => lvChain(c0); acts.appendChild(ch); }
+    const more = el("button", "btn", "Encore"); more.onclick = () => { H.goal = H.n + Math.round(lvGet().goal / 3); H.phase = 0; lvApplyPhase(); learnBar(); }; acts.appendChild(more);
+  } else {
+    const auto = el("button", "btn primary", H.auto ? "⏸ Pause" : "▶ Enchaîner"); auto.onclick = () => H.auto ? lvPause() : lvLoop(); acts.appendChild(auto);
+    const lis = el("button", "btn", "Écouter"); lis.onclick = () => { H.auto = false; playFrom(H.link, { rec: lvNextRec(), to: H.from }); }; acts.appendChild(lis);
+    const pv = el("button", "btn", "‹"); pv.title = "Verset précédent"; pv.disabled = H.from === 0; pv.onclick = () => lvGoto(H.from - 1);
+    const nx = el("button", "btn", "›"); nx.title = "Verset suivant"; nx.disabled = H.from >= S.v.length - 1; nx.onclick = () => lvGoto(H.from + 1);
+    acts.append(pv, nx);
+  }
+  b.appendChild(acts);
+  b.appendChild(el("p", "hb-text", lvTip()));
+  // réglages : objectif, exigence
+  const set = el("details", "lv-set"); set.appendChild(el("summary", null, `Objectif ${o.goal} récitations par verset${o.strict ? " · exigeant" : ""}`));
+  const sg = el("div", "seg");
+  [10, 20, 30, 40].forEach(g => { const bt = el("button", g === o.goal ? "on" : null, String(g)); bt.onclick = () => { const q = lvGet(); q.goal = g; lvSet(q); H.goal = Math.max(g, H.goal === o.goal ? g : H.goal); H.phase = 0; lvApplyPhase(); markRange(); learnBar(); }; sg.appendChild(bt); });
+  set.appendChild(sg);
+  const lab = el("label", "lv-strict"); const cb = el("input"); cb.type = "checkbox"; cb.checked = !!o.strict; cb.onchange = () => { const q = lvGet(); q.strict = cb.checked; lvSet(q); learnBar(); };
+  lab.append(cb, document.createTextNode(" Exigeant : ne compter que les récitations sans aucune faute (tajwid et prononciation compris)")); set.appendChild(lab);
+  b.appendChild(set);
+  $("pages").classList.toggle("masked", H.step === 2);
+}
+// début du passage déjà appris juste avant ce verset (pour tout réciter d'un coup)
+function lvChainStart() { const o = lvGet(), m = o.s[S.id] || {}; let j = H.from; while (j > 0 && (m[S.v[j - 1].n] || 0) >= Math.min(o.goal, 10)) j--; return j; }
+function lvChain(c0) {
+  stopAll(); H.chain = { c0, from: H.from }; H.link = c0; H.step = 2; resetRange(); markRange(); $("pages").classList.add("masked");
+  setStatus(`De mémoire : récite du verset ${S.v[c0].n} au verset ${S.v[H.from].n}, d'un seul tenant.`, "ok");
+  H.repT0 = Date.now(); H.hints = new Set(); H.peeked = false; cur = c0; startRec();
+}
+function lvCount1() { H.n = lvAdd(S.id, S.v[H.from].n, 1); const ch = lvApplyPhase(); markRange(); learnBar(); setStatus(ch ? lvPhaseMsg() : `Compté : ${H.n}/${H.goal}.`, "ok"); }
+function lvPhaseMsg() { return H.phase === 2 ? `${H.n}/${H.goal} ✓ — maintenant de mémoire : le texte est caché.` : H.phase === 3 ? `${H.n}/${H.goal} ✓ — maintenant on relie : commence au verset d'avant.` : `${H.n}/${H.goal} ✓`; }
+function lvManual() { H.repT0 = Date.now(); H.hints = new Set(); H.peeked = false; cur = H.link; startRec(); }
+function lvPause() { if (!H) return; H.auto = false; stopAll(); learnBar(); setStatus("En pause. « Enchaîner » pour reprendre."); }
+// une récitation (le micro s'ouvre, Rihal suit le verset et s'arrête à la fin) ; résout { counted } ou null
+function lvRep() {
+  return new Promise(async res => {
+    const my = H; H.wait = res; H.repT0 = Date.now(); H.hints = new Set(); H.peeked = false; cur = H.link;
+    await startRec();
+    if (!rec) { if (H === my) H.wait = null; res(null); return; }
+    setStatus(H.phase === 1 ? `À toi : récite le verset ${S.v[H.from].n}.` : H.link < H.from ? `De mémoire : verset ${S.v[H.link].n} puis ${S.v[H.from].n}.` : `De mémoire : verset ${S.v[H.from].n}.`);
+    // il a fini de parler (3 s de silence après sa voix) : la récitation est finie, même si le suivi n'a pas vu la fin ;
+    // personne ne récite : pause au bout de 15 s
+    const t0p = performance.now();
+    const wd = setInterval(() => {
+      if (H !== my || !rec) { clearInterval(wd); return; }
+      const heard = AL.voiceAt > t0p, quiet = performance.now() - AL.voiceAt;
+      if (heard && quiet > (H.step === 2 ? 6000 : 3000)) { clearInterval(wd); stopRec(); } // (de mémoire : le temps de chercher)
+      else if (!heard && performance.now() - t0p > 15000) { clearInterval(wd); H.auto = false; stopRec(); setStatus("Je ne t'entends pas : pause. « Enchaîner » pour reprendre."); }
+    }, 500);
+  });
+}
+async function lvLoop() {
+  if (!H || H.mode !== "verset") return;
+  const my = H; H.auto = true; learnBar();
+  while (H === my && H.auto && H.n < H.goal) {
+    if (H.phase === 1 || H.again) {
+      H.again = false;
+      const ok = await playFrom(H.link, { rec: lvNextRec(), to: H.from });
+      if (!ok || H !== my || !H.auto) break;
+      await sleep(350);
+    }
+    const r = await lvRep();
+    if (!r || H !== my || !H.auto) break;
+    if (!r.counted && H.phase >= 2) H.again = true; // raté de mémoire : on réécoute avant de réessayer
+    await sleep(r.counted ? 900 : 1800);
+  }
+  if (H === my) { H.auto = false; learnBar(); }
+}
+// fin d'une récitation : on attend le jugement de la reconnaissance sur ce verset (5 s au plus), puis on compte
+function lvFinished() {
+  const my = H, t0 = H.repT0 || 0;
+  const vs = []; for (let vi = Math.min(H.link, H.from); vi <= H.to; vi++) vs.push(vi);
+  let n = 0;
+  const wait = () => {
+    if (H !== my) return;
+    const pending = asrReady() && vs.some(vi => !(asrDiag[vi] && asrDiag[vi].t > t0));
+    if (pending && n++ < 25) { setTimeout(wait, 200); return; }
+    lvEvaluate();
+  };
+  wait();
+}
+function lvEvaluate() {
+  const o = lvGet(), memoIn = vi => { const r = results[vi]; return !!r && r.items.some(it => isMemo(it) && !isCont(it)); };
+  if (H.chain) { // tout le passage d'un coup
+    const { c0, from } = H.chain; H.chain = null;
+    let bad = [], miss = [];
+    for (let vi = c0; vi <= from; vi++) { const r = results[vi]; if (!r || (r.stub && !r.asrOnly)) miss.push(S.v[vi].n); else if (memoIn(vi)) bad.push(S.v[vi].n); }
+    lvApplyPhase(); markRange(); learnBar();
+    setStatus(miss.length ? `Passage incomplet : versets ${miss.join(", ")} pas entendus.` : bad.length ? `Oublis ou mélanges aux versets ${bad.join(", ")} : touche les mots en rouge.` : `Versets ${S.v[c0].n} à ${S.v[from].n} récités sans oubli ✓`, miss.length || bad.length ? "court" : "ok");
+    if (H.wait) { const w = H.wait; H.wait = null; w({ counted: !miss.length && !bad.length }); }
+    return;
+  }
+  const vi = H.from, r = results[vi];
+  const done = !!r && (!r.stub || r.asrOnly);
+  const linkOk = H.link === H.from || (results[H.link] && !memoIn(H.link));
+  const memo = memoIn(vi) || !linkOk;
+  const other = r ? r.items.filter(it => isBad(it) && !isMemo(it) && !isCont(it)).length : 0;
+  const peek = H.step === 2 && (H.hints.size > 0 || H.peeked);
+  const counted = done && !memo && !peek && !(o.strict && other);
+  if (counted) {
+    H.n = lvAdd(S.id, S.v[vi].n, 1);
+    const ch = lvApplyPhase(); if (ch) { resetRange(); markRange(); }
+    setStatus(H.n >= H.goal ? `Verset ${S.v[vi].n} appris : ${H.n} récitations ✓` : ch ? lvPhaseMsg() : `${H.n}/${H.goal} ✓${other ? ` — ${other} petite${other > 1 ? "s" : ""} correction${other > 1 ? "s" : ""} en couleur (touche le mot)` : ""}`, "ok");
+  } else {
+    setStatus(!done ? "Pas compté : je n'ai pas entendu le verset en entier." : memo ? (linkOk ? "Pas compté : un mot oublié, changé ou mélangé. Regarde le mot en rouge, puis recommence." : `Pas compté : le verset ${S.v[H.link].n} (pour relier) n'était pas juste.`) : peek ? "Pas compté : tu as regardé un mot caché. Recommence de mémoire." : `Pas compté (exigeant) : ${other} correction${other > 1 ? "s" : ""} de tajwid ou de prononciation, en couleur.`, "court");
+  }
+  learnBar();
+  if (H.wait) { const w = H.wait; H.wait = null; w({ counted }); }
+}
+
+// carte « Apprendre verset par verset » de l'onglet Mémoriser
+function lvGo(sid, a) { pendingL = { s: sid, a }; if (location.hash === "#s" + sid) openSurah(sid); else location.hash = "s" + sid; }
+function lvNextOf(sid) { const o = lvGet(), m = o.s[sid] || {}, n = COUNTS[sid - 1] || 1; for (let a = 1; a <= n; a++) if ((m[a] || 0) < o.goal) return a; return n; }
+function lvCard(v) {
+  const o = lvGet();
+  const box = el("div", "lv-card");
+  const hd = el("div", "lv-card-h"); const t = el("div"); t.appendChild(el("b", null, "Apprendre verset par verset")); t.appendChild(el("span", null, `Écoute de bons récitateurs, répète, puis de mémoire : ${o.goal} récitations par verset, comptées par Rihal.`)); hd.appendChild(t);
+  hd.appendChild(el("span", "lv-card-ico", "×" + o.goal)); box.appendChild(hd);
+  const sids = Object.keys(o.s).map(Number).filter(sid => Object.values(o.s[sid] || {}).some(n => n > 0));
+  sids.sort((a, b) => a - b).forEach(sid => {
+    const n = COUNTS[sid - 1] || 1, m = o.s[sid] || {}, done = Object.keys(m).filter(a => m[a] >= o.goal).length, nx = lvNextOf(sid);
+    const r = el("button", "lv-row"); const l = el("span", "c-main"); l.appendChild(el("b", null, surName(sid))); l.appendChild(el("span", null, done >= n ? "Tous les versets appris ✓" : `${done}/${n} versets appris · prochain : verset ${nx}`)); r.appendChild(l);
+    const bar = el("span", "lv-mini"); const f = el("i"); f.style.width = Math.round(100 * done / n) + "%"; bar.appendChild(f); r.appendChild(bar);
+    r.onclick = () => lvGo(sid, nx); box.appendChild(r);
+  });
+  const pick = el("button", "btn primary", sids.length ? "Une autre sourate" : "Choisir une sourate"); pick.onclick = lvPick; box.appendChild(pick);
+  v.appendChild(box);
+}
+function lvPick() {
+  const body = openSheet("Apprendre une sourate");
+  const q = el("input", "lv-q"); q.type = "search"; q.placeholder = "Rechercher (nom ou numéro)"; body.appendChild(q);
+  const list = el("div", "lv-list"); body.appendChild(list);
+  const norm = x => (x || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ'ʿʾ-]/g, "");
+  const draw = () => {
+    list.textContent = ""; const k = norm(q.value.trim());
+    chapters.filter(c => !k || String(c.id) === k || norm(c.n).includes(k) || norm(c.fr).includes(k)).forEach(c => {
+      const b = el("button", "lv-row"); const l = el("span", "c-main"); l.appendChild(el("b", null, `${c.id}. ${c.n}`)); l.appendChild(el("span", null, `${c.fr || ""} · ${c.c} versets`)); b.appendChild(l); b.appendChild(el("span", "ar-name", c.a || ""));
+      b.onclick = () => { closeSheet(); lvGo(c.id, lvNextOf(c.id)); }; list.appendChild(b);
+    });
+  };
+  q.oninput = draw; draw();
 }
 
 /* ---------- tajwid en couleurs (texte coloré de quran.com, couleurs des mushafs de tajwid) ---------- */
@@ -2066,7 +2288,7 @@ function repShow(bump) {
 function repAdd(d) { const k = repKey(); if (!k) return 0; const e = repGet(k); e.n = Math.max(0, e.n + d); e.tot = Math.max(0, (e.tot || 0) + d); repSet(k, e); repShow(d > 0); return e.n; }
 // un verset vient d'être corrigé : la récitation est-elle allée jusqu'au bout ?
 function repPass(vi) {
-  if (!S || !S.id || calibMode) return;
+  if (!S || !S.id || calibMode || (H && H.mode === "verset")) return; // (le mode « verset » a son propre compteur)
   const first = H ? Math.min(H.link, H.from) : 0, last = H ? H.to : S.v.length - 1;
   S.pass = S.pass || new Set(); S.pass.add(vi);
   if (vi !== last) return;
@@ -2369,7 +2591,7 @@ const asrReady = () => AS.state === "ready";
 const awCache = new Map(); // "sourate:verset" -> mots du verset tels que le modèle les connaît
 function asrInit() {
   if (AS.w) return;
-  try { AS.w = new Worker("reco.js?v=19", { type: "module" }); }
+  try { AS.w = new Worker("reco.js?v=20", { type: "module" }); }
   catch (e) { AS.state = "error"; AS.err = "ce navigateur ne permet pas la reconnaissance vocale"; asrUi(); return; }
   AS.state = "loading"; AS.loaded = 0; AS.total = 0; AS.step = ""; asrUi();
   // le son part directement du fil d'analyse vers la reconnaissance, sans passer par l'écran
@@ -2453,15 +2675,15 @@ function route() {
     stopAll(); S = null; H = null; calibMode = false; $("surah").hidden = true; $("dock").hidden = true; closeSheet(); $("hifzBar").hidden = true;
     if (h === "#voix") { tabbar(false); $("voix").hidden = false; renderVoix(); }
     else {
-      const tab = TABS[h] || "home";
-      lastTab = h in TABS ? h : "";
+      const tab = /^#arabe\b/.test(h) ? "arabe" : TABS[h] || "home";
+      lastTab = h in TABS || tab === "arabe" ? h : "";
       tabbar(true, tab); $(tab).hidden = false;
       if (tab === "memo") {
         const k = h === "#objectif" ? "objectif" : "hifz";
         document.querySelectorAll("#memoSeg button").forEach(b => b.classList.toggle("on", b.dataset.k === k));
         $("hifz").hidden = k !== "hifz"; $("objectif").hidden = k !== "objectif";
         if (k === "hifz") renderHifz(); else { objDraft = null; renderObjectif(); }
-      } else if (tab === "arabe") renderArabe();
+      } else if (tab === "arabe") { if (window.renderArabe) window.renderArabe(); }
       else if (tab === "reglages") renderReglages();
       else renderHome();
     }
@@ -2487,9 +2709,18 @@ $("pages").addEventListener("click", e => {
   if (rec && !(calibMode && !rec.calibGo)) { worker.postMessage({ t: "goto", i: +w.dataset.v, w: +w.dataset.w }); return; }
   if (!listen && !calibMode) { selectVerse(+w.dataset.v); setStatus(`Départ : verset ${S.v[+w.dataset.v].n}. Touche le micro ou Écouter.`); }
 });
-$("mic").addEventListener("click", () => rec ? stopRec() : startRec());
+$("mic").addEventListener("click", () => {
+  if (H && H.mode === "verset") { if (rec) { H.auto = false; stopRec(); } else lvManual(); return; }
+  rec ? stopRec() : startRec();
+});
 $("autoBtn").addEventListener("click", startAuto);
-$("listen").addEventListener("click", () => listen ? stopListen() : (S && playFrom(H ? (cur >= H.from && cur <= H.to ? cur : H.from) : cur)));
+$("listen").addEventListener("click", () => {
+  if (listen) { if (H && H.mode === "verset") H.auto = false; stopListen(); return; }
+  if (!S) return;
+  if (H && H.mode === "verset") { H.auto = false; playFrom(H.link, { rec: lvNextRec(), to: H.from }); return; }
+  playFrom(H ? (cur >= H.from && cur <= H.to ? cur : H.from) : cur);
+});
+$("learnBtn").addEventListener("click", () => { if (!S || calibMode) return; if (H && H.mode === "verset") lvExit(); else if (!H) startLearn(cur); });
 $("report").addEventListener("click", openReport);
 $("meanBtn").addEventListener("click", () => openMeaning(cur));
 $("tjBtn").addEventListener("click", () => { saveSettings({ tajweed: !settings().tajweed }); applyTajweed(); });
@@ -2565,7 +2796,7 @@ function onDiag(m) {
     if (prev.dur) dur = (dur || []).concat(prev.dur.filter(out));
   }
   words.sort((p, q) => p.w - q.w);
-  asrDiag[vi] = { words, dur, ref: !!m.ref || !!(prev && prev.ref), tempo: m.tempo || (prev && prev.tempo) || null };
+  asrDiag[vi] = { words, dur, ref: !!m.ref || !!(prev && prev.ref), tempo: m.tempo || (prev && prev.tempo) || null, t: Date.now() };
   keepVoice(vi, m.audio, W);
   // une erreur de mémoire sur un verset que le suivi au son n'a pas corrigé : on lui fait une fiche pour la montrer
   // (la reconnaissance mène le suivi : ce qu'elle a repéré sur un verset s'affiche même sans le suivi au son ; si elle a
@@ -2966,6 +3197,8 @@ function issueText(it) {
   return "";
 }
 
-window.__vx = { VX, AS, pause: () => vxPause(), diag: () => asrDiag, reco: m => onReco(m), work: m => worker.onmessage({ data: m }), bad: () => results.map(r => r && r.items.filter(isBad).map(i => i.w + ":" + (i.asr ? "asr-" + (i.asr.alt ? "mot" : i.asr.items[0].kind) : i.kind))) }; // (tests automatiques)
+window.__vx = { VX, AS, pause: () => vxPause(), diag: () => asrDiag, reco: m => onReco(m), work: m => worker.onmessage({ data: m }), lv: { get H() { return H; }, setRes: (vi, r) => { results[vi] = r; }, diag: (vi, d) => { asrDiag[vi] = d; }, evaluate: () => lvEvaluate(), goto: vi => lvGoto(vi) }, bad: () => results.map(r => r && r.items.filter(isBad).map(i => i.w + ":" + (i.asr ? "asr-" + (i.asr.alt ? "mot" : i.asr.items[0].kind) : i.kind))) }; // (tests automatiques)
+// ce dont ont besoin ia.js (mot à mot en français) et arabe.js (onglet Arabe)
+window.RihalUI = { $, el, elr, store, arGet, arSet, AR_ACTS, dbGet, dbPut, loadFr, frText, disp, get S() { return S; } };
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 })();

@@ -6,7 +6,7 @@
 // l'applique : madd naturel 2, madd joint et séparé 4, madd obligatoire 6, fin de verset 2/4/6, ghunna 2.
 // On ne signale un écart que s'il est net ET que l'alignement autour est sûr : dans le doute, on ne dit rien.
 import { TOKENS, BLANK_ID } from "./tilawa/recitation/tokens.js";
-import { GMAP, NG } from "./voix.js?v=19";
+import { GMAP, NG } from "./voix.js?v=20";
 
 const NV = TOKENS.length;
 const VOW = "َُِ";
@@ -26,6 +26,7 @@ export function durOf(tok) {
   }
   return null;
 }
+const FAINT = Math.log(0.02); // seuil « entendu faiblement »
 const isShort = tok => { const b = stem(tok); return b.length === 1 && tok.length === 2 && VOW.includes(tok[1]) && !MADD.has(b); };
 
 // log-probabilités par groupe (les variantes de durée d'une même lettre comptent pour une)
@@ -190,10 +191,10 @@ export function measure(lp, T, units, rate, energy, al, ref, level = 1) {
     const endOfVerse = j >= N - 2; // madd de fin de verset (ʿāriḍ) : seule la dernière consonne suit
     if (kind === "madd" && exp === 2 && !endOfVerse && !pause && anchors) rate.tabii.push(span);
     let verdict = "ok", sure = false;
+    const want = VOW.includes(tok(k)[tok(k).length - 1]) ? 3 : 2; // (ghunna : temps attendus, voyelle comprise)
     if (kind === "ghunna") {
       // tanwin ou nûn fondu dans م / ن (idghâm avec ghunna), ikhfâ', iqlâb : le son nasal doit durer ~2 temps.
       // S'il manque (tanwin « avalé », ou prononcé comme une lettre normale), la syllabe retombe à 1 temps.
-      const want = VOW.includes(tok(k)[tok(k).length - 1]) ? 3 : 2;
       if (got < 0.65 * K * want && anchors && !pause) { verdict = "court"; sure = got < 0.5 * K * want; }
     } else if (endOfVerse) {
       // fin de verset (madd ʿāriḍ) : 2, 4 ou 6 temps sont permis ; on ne signale qu'une voyelle retombée en brève
@@ -202,8 +203,8 @@ export function measure(lp, T, units, rate, energy, al, ref, level = 1) {
       if (got < 1.25 * K && anchors) { verdict = "court"; sure = got < 1.0 * K; }
       else if (got > 3.7 / K && !pause && anchors) { verdict = "long"; sure = got > 4.5 / K; }
     } else if (exp <= 5) {
+      // (trop long : on ne le relève pas — de grands récitateurs tiennent le madd lié ou séparé 6 temps et plus)
       if (got < 2.6 * K && anchors) { verdict = "court"; sure = got < 2.1 * K; }
-      else if (got > 7.5 / K && !pause && anchors) { verdict = "long"; sure = got > 9 / K; }
     } else {
       if (got < 4.0 * K && anchors) { verdict = "court"; sure = got < 3.2 * K; }
     }
@@ -215,13 +216,17 @@ export function measure(lp, T, units, rate, energy, al, ref, level = 1) {
       refGot = Math.max(0, (RT * rS - c) / v - (kind === "ghunna" && isShort(tok(k - 1)) ? 1 : 0));
       if (anchors && !endOfVerse) {
         const rv = kind === "ghunna" ? (ratio < 0.55 * K && !pause ? "court" : "ok")
-          : exp <= 2 ? (ratio < 0.6 * K ? "court" : ratio > 1.9 / K && !pause ? "long" : "ok")
-          : (ratio < 0.65 * K ? "court" : ratio > 1.75 / K && !pause ? "long" : "ok");
+          : exp <= 2 ? (ratio < 0.6 * Math.min(K, 1.1) ? "court" : ratio > 1.9 / K && !pause ? "long" : "ok") // (madd naturel : mesure bruitée)
+          : (ratio < 0.65 * K ? "court" : "ok");
         const strong = ratio < 0.5 * K || (ratio > 2.2 / K && !pause);
         if (rv === verdict) { if (rv !== "ok") sure = true; }
         else if (rv !== "ok" && strong) { verdict = rv; sure = true; }
-        // la mesure seule hésitait, ou tu fais pareil que lui (à ton rythme) : c'est juste — le récitateur fait foi
-        else if (verdict !== "ok" && (!sure || (ratio >= 0.8 && ratio <= 1.25))) { verdict = "ok"; sure = false; }
+        // la mesure seule crie à l'erreur et le récitateur, à ton rythme, dit que c'est juste : on ne garde que les
+        // écarts énormes (madd presque avalé)
+        else if (verdict !== "ok") {
+          const extreme = verdict === "court" && (kind === "ghunna" ? got < 0.4 * want : exp <= 2 ? got < 0.9 : got < 1.8);
+          if (!extreme || (ratio >= 0.8 && ratio <= 1.25)) { verdict = "ok"; sure = false; }
+        }
       }
     }
     items.push({ k, w: units.word[k], kind, exp, got: Math.round(got * 2) / 2, raw: +got.toFixed(2), verdict, sure, end: endOfVerse, pause, anchors, tok: tok(k), prev: tok(k - 1), ...(ratio != null ? { ratio: +ratio.toFixed(2), refGot: Math.round(refGot * 2) / 2 } : {}) });
@@ -255,7 +260,7 @@ const HAMZA = new Set(["ء", "ءَ", "ءُ", "ءِ"]);
 // lettres qui se ressemblent, et sons qu'on confond souvent quand on parle français (ر dit « r » français ≈ غ,
 // ه qui ne s'entend pas ≈ simple attaque ء, ث/ت, ذ/د)
 // (seuil : avance du modèle, en log, pour la lettre entendue ; plus prudent pour les paires ajoutées)
-const TWINS = [[["ح", "ه", "خ"], 1.0], [["ع", "ء"], 1.0], [["ص", "س"], 1.0], [["ض", "د", "ظ"], 1.0], [["ط", "ت"], 1.0], [["ق", "ك"], 1.0], [["ذ", "ز", "ظ"], 1.0], [["ث", "س"], 1.0], [["غ", "خ"], 1.0],
+const TWINS = [[["ح", "ه", "خ"], 1.0], [["ع", "ء"], 1.0], [["ع", "ح"], 1.0], [["ص", "س"], 1.0], [["ض", "د", "ظ"], 1.0], [["ط", "ت"], 1.0], [["ق", "ك"], 1.0], [["ذ", "ز", "ظ"], 1.0], [["ث", "س"], 1.0], [["غ", "خ"], 1.0],
   [["ه", "ء"], 1.5], [["ث", "ت"], 1.5], [["ذ", "د"], 1.5], [["ر", "غ"], 1.5]];
 const THROAT = new Set(["ع", "ح", "ه", "خ", "غ"]);                 // lettres de la gorge, souvent avalées
 const PREFIX = new Set(["وَ", "فَ", "بِ", "لِ", "كَ", "لَ", "سَ"]);    // petits mots collés au début d'un mot (liaison)
@@ -324,7 +329,19 @@ function silences(energy, T) {
 export function gaps(lp, T, units, al, opts = {}) {
   const ids = units.ids, N = ids.length, out = [];
   if (!al || N < 3) return out;
-  const { needStart = false, needEnd = false, text = null, energy = null, ref = null, level = 1 } = opts;
+  const { text = null, energy = null, ref = null, level = 1 } = opts;
+  let { needStart = false, needEnd = false } = opts;
+  // la fenêtre d'analyse commence (ou finit) en pleine voix : elle a été coupée au mauvais endroit, on ne juge ni le
+  // début ni la fin du verset (sinon : « début oublié » ou « fin oubliée » alors que tout a été dit)
+  if (energy && T > 20) {
+    const sorted = Array.from(energy).filter(e => e === e).sort((x, y) => x - y);
+    if (sorted.length > 10) {
+      const lo = sorted[Math.floor(sorted.length * 0.05)], hi = sorted[Math.floor(sorted.length * 0.9)];
+      const loud = (a, b) => { let n = 0, m = 0; for (let t = a; t < b; t++) if (energy[t] === energy[t]) { m++; if (energy[t] > lo + 0.6 * (hi - lo)) n++; } return m && n / m > 0.6; };
+      if (hi - lo > 15 && loud(0, 3)) needStart = false;
+      if (hi - lo > 15 && loud(T - 3, T)) needEnd = false;
+    }
+  }
   const SC = level >= 3 ? 0.72 : level >= 2 ? 0.86 : 1; // exigence : avance demandée au son entendu, × SC
   const { on, end, conf, skipped, first, last, g } = al, GB = GMAP[BLANK_ID];
   const tok = k => TOKENS[ids[k]], wd = k => units.word[k];
@@ -334,6 +351,19 @@ export function gaps(lp, T, units, al, opts = {}) {
   const txt = w => (text && text[w]) || "";
   const nUnits = w => units.word.filter(x => x === w).length;
   const join = ks => ks.map(tok).join("");
+  // des lettres « oubliées » que le modèle entend quand même faiblement, dans l'ordre, là où elles devraient être :
+  // elles ont été dites (mal articulées, voix déformée, micro) — ce n'est pas un oubli. Il faut aussi la place de les dire.
+  const faint = (k0, k1, t0, t1) => {
+    if (k1 <= k0) return false;
+    t0 = Math.max(0, t0); t1 = Math.min(T, t1);
+    if (t1 - t0 < Math.max(4, 1.2 * (k1 - k0))) return false;
+    let t = t0, n = 0;
+    for (let k = k0; k < k1; k++) {
+      const q = GMAP[ids[k]];
+      for (let u = t; u < t1; u++) if (g[u * NG + q] >= FAINT) { n++; t = u + 1; break; }
+    }
+    return n >= Math.max(1, Math.ceil(0.75 * (k1 - k0)));
+  };
   // 1) unités sautées (ou à peine entendues) à l'intérieur de la récitation
   const words = new Map();
   for (let k = first + 1; k < last; k++) {
@@ -345,7 +375,11 @@ export function gaps(lp, T, units, al, opts = {}) {
   }
   for (const [w, list] of words) {
     const n = nUnits(w), missed = list.filter(x => x.miss).length;
-    if (missed === n) { out.push({ w, kind: "mot-oublie", sure: true }); continue; }
+    if (missed === n) {
+      const ka = near(list[0].k, -1), kb = near(list[list.length - 1].k, 1);
+      if (!(ka >= 0 && kb >= 0 && faint(list[0].k, list[list.length - 1].k + 1, end[ka] + 1, on[kb]))) out.push({ w, kind: "mot-oublie", sure: true });
+      continue;
+    }
     for (const x of list) {
       const t = tok(x.k), b = stem(t);
       if (HAMZA.has(t)) { out.push({ w, kind: "hamza", expected: t, sure: x.miss || conf[x.k] < Math.log(0.01) }); continue; }
@@ -451,7 +485,7 @@ export function gaps(lp, T, units, al, opts = {}) {
     const head = []; for (let k = 0; k < first; k++) head.push(k);
     const whole = [...new Set(head.map(wd))].filter(w => units.word.every((x, k) => x !== w || k < first));
     const pre = heard.filter(h => h.t < on[first] - 1 && !explained(h));
-    if ((whole.length || head.length >= 2) && !pre.length) {
+    if ((whole.length || head.length >= 2) && !pre.length && !faint(0, first, 0, on[first] - 1)) {
       out.push({ w: whole.length ? whole[0] : wd(0), kind: "debut-oublie", expected: join(head), words: whole.length ? whole : [wd(0)], sure: true });
       head.forEach(k => dropOmit.add(k));
     }
@@ -467,7 +501,7 @@ export function gaps(lp, T, units, al, opts = {}) {
       const post = heard.filter(h => h.t > end[last] + 1 && !explained(h));
       const voc = post.filter(h => VOW.includes(TOKENS[h.id].slice(-1)) || stem(TOKENS[h.id]).length > 1);
       if (post.length >= 2 && voc.length >= 1) out.push({ w: wd(tail[0]), kind: "fin", heard: post.map(h => TOKENS[h.id]).join(""), expected: join(tail), words: whole.length ? whole : [wd(tail[0])], sure: true });
-      else out.push({ w: wd(tail[0]), kind: "fin-oubliee", expected: join(tail), words: whole.length ? whole : [wd(tail[0])], sure: true });
+      else if (!faint(last + 1, N, end[last] + 1, T)) out.push({ w: wd(tail[0]), kind: "fin-oubliee", expected: join(tail), words: whole.length ? whole : [wd(tail[0])], sure: true });
       tail.forEach(k => dropOmit.add(k));
     }
   }
@@ -505,6 +539,30 @@ export function gaps(lp, T, units, al, opts = {}) {
       const vOf = x => VOW.includes(x.slice(-1)) ? x.slice(-1) : "";
       out.push({ w: wd(k), u: k, kind: "voyelle", heard: bt, expected: t, letter: c, from: vOf(t), to: vOf(bt), margin, sure: true, ...(b.endsWith("ڇ") ? { qalqala: true } : {}) });
     } else out.push({ w: wd(k), u: k, kind, heard: bt, expected: t, margin, sure: true });
+  }
+  // 4 ter) sans le récitateur : une tout autre lettre entendue très nettement à la place de celle du texte
+  //    (le modèle en est sûr, et la lettre attendue n'y est presque pas) — ex. « nahîm » au lieu de « naʿîm »
+  if (!(ref && ref.ok && ref.n === N) && g) {
+    const done = new Set(out.filter(x => x.u != null).map(x => x.u));
+    const sb = x => stem(x).replace(/ڇ/g, "");
+    for (let k = 1; k < N - 1; k++) {
+      if (on[k] < 0 || skipped[k] || dropOmit.has(k) || done.has(k) || conf[k] >= Math.log(0.3)) continue;
+      if (!solid(near(k, -1)) || !solid(near(k, 1))) continue;
+      const te = tok(k), be2 = sb(te); if (!be2 || MADD.has(be2[0]) || NAS.has(be2[0]) || /[نںم۾]/.test(be2[0])) continue;
+      const e = TID.get(te); if (e == null) continue;
+      let bx = -Infinity, bid = -1, ex = -Infinity;
+      for (let f = Math.max(0, on[k] - 2); f <= Math.min(T - 1, end[k] + 2); f++) {
+        ex = Math.max(ex, g[f * NG + GMAP[e]]);
+        for (let v = 0; v < NV; v++) { if (v === BLANK_ID || GMAP[v] === GMAP[e]) continue; const x = lp[f * NV + v]; if (x > bx) { bx = x; bid = v; } }
+      }
+      if (bid < 0 || bx < Math.log(0.6) || ex > Math.log(0.05)) continue;
+      const th = TOKENS[bid], bt = sb(th);
+      if (!bt || bt[0] === be2[0] || MADD.has(bt[0]) || NAS.has(bt[0]) || /[نںم۾]/.test(bt[0])) continue;
+      // (ce n'est pas la lettre d'à côté entendue un peu tôt ou un peu tard)
+      if ([k - 1, k + 1].some(j => j >= 0 && j < N && GMAP[ids[j]] === GMAP[bid])) continue;
+      const twin = TWINS.some(([grp]) => grp.includes(be2[0]) && grp.includes(bt[0]));
+      out.push({ w: wd(k), u: k, kind: "lettre", heard: th, expected: te, twin, margin: +(bx - ex).toFixed(1), sure: true });
+    }
   }
   // 4 bis) comparaison au récitateur, lettre par lettre : on ne te reproche une lettre que là où le modèle l'entend
   //    nettement chez lui (sa « signature ») et nettement autre chose chez toi — ce qui permet d'être bien plus fin

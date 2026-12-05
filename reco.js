@@ -3,9 +3,9 @@
 // (studio, téléphone, débutants) — licence NPL-1.2, voir models/NOTICE.txt.
 // Moteur de recherche et de suivi mot à mot : @tilawa/core (licence MIT), compilé dans tilawa/.
 import { createZipformerSession } from "./tilawa/recitation/session.js";
-import * as VX from "./voix.js?v=19";
-import * as DUR from "./duree.js?v=19";
-import { createAnalyzer } from "./analyse.js?v=19";
+import * as VX from "./voix.js?v=20";
+import * as DUR from "./duree.js?v=20";
+import { createAnalyzer } from "./analyse.js?v=20";
 import { StructuralRules } from "./tilawa/recitation/structural.js";
 import { KaldiFbank } from "./tilawa/recitation/fbank.js";
 
@@ -56,6 +56,11 @@ let fed = 0, base = 0, evs = [], lastSent = "", aySent = "", hint = null, search
 const post = (m, tr) => tr ? postMessage(m, tr) : postMessage(m);
 self.__reco = { idle: () => !busy && qn < 4800 }; // pour les tests automatiques
 // (tests automatiques : suivi verset par verset sans le modèle — on lui donne les sons déjà placés dans le texte)
+// (essais hors navigateur : le vrai pipeline, avec le modèle exécuté par un autre programme)
+self.__reco.boot = async (src, r) => { raw = r; return boot(src); };
+self.__reco.an = () => AN;
+self.__reco.idle = () => !busy && qn < 4800 && !REF.running;
+self.__reco.refIdle = () => !REF.running && !REF.cur && !REF.q.length && !REF.want.size;
 // (tests automatiques : calcul de la signature du récitateur avec un faux modèle)
 self.__reco.ref = { state: () => ({ q: REF.q.length, mem: [...REF.mem.keys()], att: [...REF.att.keys()], cur: !!REF.cur, level: REF.level }), get: k => REF.mem.get(k), setSess: (r, an, runner) => { raw = r; AN = an; sess = { runner, config: { lostRate: 0.35 } }; }, att: A => { REF.att.set(A.s + ":" + A.a, A); }, tick: () => refTick() };
 self.__reco.trk = (r, an) => { raw = r; AN = an; sess = sess || { config: { lostRate: 0.35 } }; VCUR = null; PEND = null; SW = null; return { step: c => stepChar(c), end: () => endTrack(), state: () => ({ VCUR, PEND }) }; };
@@ -90,8 +95,12 @@ async function load(ortUrl) {
   post({ t: "progress", loaded: total, total, step: "engine" });
   const ort = await ortP;
   if (!ortUrl && ort.env && ort.env.wasm) { ort.env.wasm.wasmPaths = ORT_CDN; ort.env.wasm.numThreads = 1; }
+  return boot({ ort, model: new Uint8Array(mb) });
+}
+// src : { ort, model } (appli) ou { session, Tensor } (essais hors navigateur, modèle exécuté ailleurs)
+async function boot(src) {
   const t0 = performance.now();
-  sess = await createZipformerSession({ ort, model: new Uint8Array(mb), corpus: raw, structural: false, enableFallback: false, debug: true, config: CFG, onEvent: m => { if (m.type === "debug") evs.push(m); } });
+  sess = await createZipformerSession({ ...src, corpus: raw, structural: false, enableFallback: false, debug: true, config: CFG, onEvent: m => { if (m.type === "debug") evs.push(m); } });
   // ta voix : la petite correction apprise à l'étalonnage s'applique à chaque trame du modèle
   const runner = sess.runner;
   rawAccept = runner.accept.bind(runner);
@@ -116,14 +125,14 @@ function begin() {
   sess.reset();
   if (hint) sess.engine.setHint(hint);
   EN.h = -1; EN.acc = 0; EN.n = 0;
-  q = []; qn = 0; fed = 0; base = 0; on = true; lastSent = ""; aySent = ""; searchHeard = 0; VCUR = null; PEND = null; SW = null; TRK.tr = null; TRK.i = 0; RING.n = 0; RING.t0 = 0; RING.idx = 0;
+  q = []; qn = 0; fed = 0; base = 0; on = true; ending = false; lastSent = ""; aySent = ""; searchHeard = 0; VCUR = null; PEND = null; SW = null; TRK.tr = null; TRK.i = 0; RING.n = 0; RING.t0 = 0; RING.idx = 0;
   AUD.hi = 0;
 }
 
 function onPort(e) {
   const m = e.data;
   if (m.t === "begin") { begin(); return; }
-  if (m.t === "end") { on = false; q = []; qn = 0; endTrack(); return; }
+  if (m.t === "end") { if (!on) return; ending = true; pump(); return; }
   if (!on || !sess || !m.x) return;
   let x = m.x;
   const expect = fed + qn;
@@ -138,11 +147,14 @@ function onPort(e) {
   pump();
 }
 
+let ending = false; // fin de séance demandée : on écoute ce qui reste dans la file, puis on clôt le dernier verset
 async function pump() {
   if (busy || !sess) return;
   busy = true;
   try {
-    while (on && qn >= 4800) {
+    // (fin de séance : un peu de silence pousse les derniers sons hors du modèle)
+    if (ending && on && !q.some(a => a.flush)) { const z = new Float32Array(6400); z.flush = true; q.push(z); qn += z.length; }
+    while (on && (qn >= 4800 || (ending && qn > 0))) {
       if (qn > 16000 * 12) { // l'appareil n'arrive pas à suivre : on lâche le retard et on repart sur le son récent
         let drop = qn - 16000 * 2; while (drop > 0 && q.length) { const a = q[0]; if (a.length <= drop) { q.shift(); qn -= a.length; fed += a.length; drop -= a.length; } else { q[0] = a.subarray(drop); qn -= drop; fed += drop; drop = 0; } }
         base = fed; sess.reset(); if (hint) sess.engine.setHint(hint); lastSent = ""; post({ t: "slow" });
@@ -161,6 +173,7 @@ async function pump() {
     }
   } catch (err) { post({ t: "fail", msg: String(err && err.message || err) }); on = false; }
   busy = false;
+  if (ending && (!on || qn === 0)) { ending = false; on = false; q = []; qn = 0; endTrack(); }
   refTick(); // calculs du récitateur de référence en attente : entre deux morceaux de ta voix
 }
 
@@ -252,10 +265,29 @@ function stepChar(c) {
 }
 function advance(c) {
   const V = VCUR;
-  // il reprend plus haut dans le verset (2 mots ou plus en arrière, et ça dure) : nouvelle tentative
+  // reprise pas encore confirmée : le suivi était revenu en arrière, puis il saute d'un coup au-delà de là où il en
+  // était, sans repasser par les mots entre les deux. Ce n'était pas une reprise : un mot oublié (ou mal dit) a été
+  // pris pour un mot plus haut. On recolle les deux morceaux : le verset est jugé en entier, d'un seul tenant.
+  if (V.from) {
+    const F = V.from;
+    if (c.w >= F.wLast && V.wMax < F.wLast - 1 && c.w - V.wMax >= 2) {
+      VCUR = F; F.closed = false; F.back = null;
+      F.gl = c.g; F.wMax = Math.max(F.wMax, c.w); F.wLast = c.w;
+      if (DBG) console.log("RECO fausse reprise recollée", F.s + ":" + F.a, "mot", c.w);
+      return;
+    }
+    // vraie reprise (il redit les mots dans l'ordre, ou ça dure) : la tentative d'avant est jugée
+    if (V.wMax >= F.wLast - 1 || c.g - V.ga > 4 * 16000) { V.from = null; closeVerse(F, null); }
+  }
+  // il reprend plus haut dans le verset (2 mots ou plus en arrière, et ça dure) : nouvelle tentative (jugée dès que
+  // la reprise se confirme)
   if (c.w <= V.wLast - 2) {
     if (!V.back) V.back = { c, n: 1 }; else V.back.n++;
-    if (V.back.n >= 6) { const b = V.back.c; V.back = null; if (PEND && PEND.B === V) resolvePend(false); closeVerse(V, null); VCUR = newV(b, null, c); }
+    if (V.back.n >= 6) {
+      const b = V.back.c; V.back = null; if (PEND && PEND.B === V) resolvePend(false);
+      if (V.from) { closeVerse(V.from, null); V.from = null; }
+      VCUR = newV(b, null, c); VCUR.from = V;
+    }
     return;
   }
   V.back = null;
@@ -263,6 +295,7 @@ function advance(c) {
   if (PEND && PEND.B === V && c.w >= PEND.w + (PEND.kind === "skip" ? 2 : 1)) resolvePend(true);
 }
 function enter(c0, c) {
+  if (VCUR && VCUR.from) { closeVerse(VCUR.from, null); VCUR.from = null; }
   const A = VCUR;
   // il revient au verset qu'il venait de quitter : ce n'était qu'un passage du suivi (ou il s'est repris aussitôt)
   if (PEND && PEND.kind === "slip" && PEND.V.s === c0.s && PEND.V.a === c0.a) {
@@ -307,12 +340,13 @@ function resolvePend(ok) {
   }
 }
 function endTrack() {
+  if (VCUR && VCUR.from) { closeVerse(VCUR.from, null); VCUR.from = null; }
   if (PEND) resolvePend(PEND.kind === "skip" ? VCUR === PEND.B && VCUR.wMax >= 2 : VCUR === PEND.B && VCUR.wMax > PEND.w);
-  if (VCUR) closeVerse(VCUR, null);
+  if (VCUR) closeVerse(VCUR, null, true);
   VCUR = null; SW = null; TRK.tr = null; TRK.i = 0;
 }
 // une tentative est finie : on l'analyse. next = premier son du verset suivant (s'il enchaîne sur le suivant)
-function closeVerse(V, next) {
+function closeVerse(V, next, atEnd) {
   if (!V || V.closed) return;
   V.closed = true;
   const nw = ayahWords(V.s, V.a).length;
@@ -320,8 +354,10 @@ function closeVerse(V, next) {
   if (V.wMax - V.w0 < 1 && V.gl - V.ga < 1.5 * 16000 && nw > 3 && !(V.extra && V.extra.length)) return;
   const needEnd = !!next && next.w <= 1;
   const needStart = !!(V.prev && V.prev.done && V.prev.s === V.s && V.prev.a === V.a - 1);
-  diagVerse(V, { needStart, needEnd, nextG: needEnd ? next.g : null });
+  diagVerse(V, { needStart, needEnd, nextG: needEnd ? next.g : null, next: needEnd ? next : null, atEnd: !!atEnd && V.wMax < nw - 1 });
 }
+// frontière entre deux versets enchaînés, trouvée en analysant le premier : le suivant commence là
+const CUT = new Map();
 
 // où en est le récitant : dernier son reconnu -> mot (et part du mot) dans le texte, et à quel instant
 function position(eng) {
@@ -592,16 +628,57 @@ function zip(files) { // archive .zip sans compression
 let MORPHO = null, morphoP = null;
 async function morpho() {
   if (MORPHO) return MORPHO;
-  if (!morphoP) morphoP = fetch("data/morpho.json?v=19").then(r => r.ok ? r.json() : null).catch(() => null);
+  if (!morphoP) morphoP = fetch("data/morpho.json?v=20").then(r => r.ok ? r.json() : null).catch(() => null);
   MORPHO = await morphoP; return MORPHO;
 }
 // ctx : { needStart (le verset d'avant vient d'être fini), needEnd (il enchaîne sur le suivant), nextG (début du suivant) }
+// la pause entre deux versets, cherchée dans le son entre a et b (échantillons) : la dernière vraie pause (≥ 0,12 s,
+// nettement plus basse que la voix), sinon le creux le plus net ; null s'il n'y en a pas.
+// (la lettre est émise par le modèle un peu après le son, et le suivi peut prendre la 1re syllabe d'un verset pour la
+// dernière du verset d'avant : sans cette coupe, le début du suivant se glisse dans la fenêtre, ou l'inverse)
+function quietCut(a, b) {
+  const h0 = Math.max(0, Math.floor(a / 160)), h1 = Math.min(EN.h - 1, Math.floor(b / 160));
+  if (h1 - h0 < 4) return null;
+  const at = h => { let s = 0, n = 0; for (let q = h - 1; q <= h + 1; q++) if (q >= 0 && q < EN.h && EN.h - q < EN.cap) { const v = EN.p[q % EN.cap]; if (v === v) { s += v; n++; } } return n ? 10 * Math.log10(s / n + 1e-10) : NaN; };
+  const e = []; let lo = Infinity, hi = -Infinity;
+  for (let h = h0; h <= h1; h++) { const v = at(h); e.push(v); if (v === v) { lo = Math.min(lo, v); hi = Math.max(hi, v); } }
+  if (!(hi - lo >= 12)) return null;
+  const thr = lo + Math.min(8, (hi - lo) / 3);
+  let run = null, lastRun = null, bestRun = null;
+  for (let i = 0; i <= e.length; i++) {
+    const q = i < e.length && e[i] === e[i] && e[i] <= thr;
+    if (q) { if (!run) run = [i, i]; else run[1] = i; }
+    else if (run) { const len = run[1] - run[0] + 1; if (len >= 12) lastRun = run; if (!bestRun || len > bestRun[1] - bestRun[0] + 1) bestRun = run; run = null; }
+  }
+  const r = lastRun || bestRun; if (!r) return null;
+  return (h0 + ((r[0] + r[1]) >> 1)) * 160;
+}
 async function diagVerse(V, ctx = {}) {
   try {
-    const g0 = V.ga - 3200;
+    let g0 = V.ga - 3200;
+    // début : là où finissait le verset d'avant (la pause entre les deux), sinon dans la pause qui précède — le suivi
+    // a pu prendre la 1re syllabe (ou le 1er mot) pour la fin du verset d'avant
+    const ck = CUT.get(V.s + ":" + V.a);
+    if (ck != null && ck < V.ga && V.ga - ck < 48000) g0 = Math.min(g0, ck);
+    else { const qa = quietCut(Math.max(V.ga - 20000, V.prev && V.prev.gl ? V.prev.gl - 16000 : 0), V.ga); if (qa != null) g0 = Math.min(g0, qa); }
+    CUT.delete(V.s + ":" + V.a);
     let g1 = V.gl + 8000;
-    // il enchaîne sur le verset suivant : on s'arrête juste avant son début (sinon on le prendrait pour une fin changée)
-    if (ctx.nextG != null) g1 = Math.max(V.gl + 1600, Math.min(g1, ctx.nextG - 1280));
+    // fin de la séance alors que le suivi n'était pas au bout du verset (il a pu se perdre après un mot oublié) :
+    // on prend tout ce qu'il a dit ensuite, jusqu'au dernier son de voix (12 s au plus)
+    if (ctx.atEnd) {
+      const lim = Math.min(fed, V.gl + 12 * 16000);
+      let lo = Infinity, hi = -Infinity; const e = [];
+      for (let g = V.ga; g < lim; g += 640) { const v = enAt(g); e.push([g, v]); if (v === v) { lo = Math.min(lo, v); hi = Math.max(hi, v); } }
+      if (hi - lo >= 15) { const thr = lo + 0.35 * (hi - lo); for (let i = e.length - 1; i >= 0; i--) if (e[i][0] > V.gl && e[i][1] > thr) { g1 = Math.max(g1, e[i][0] + 6400); break; } }
+    }
+    // il enchaîne sur le verset suivant : on s'arrête dans la pause qui les sépare, sinon juste avant son début
+    // (sinon on prendrait le début du suivant pour une fin changée). Le suivi a pu rester en arrière (perdu après un
+    // oubli) : on garde alors tout ce qu'il a dit jusqu'à cette pause (12 s au plus)
+    if (ctx.nextG != null) {
+      const qb = quietCut(Math.max(V.ga + 8000, V.gl - 19200, ctx.nextG - 12 * 16000), ctx.nextG);
+      g1 = qb != null ? (qb > g1 && qb - V.gl <= 12 * 16000 ? qb : Math.min(g1, qb)) : Math.max(V.gl + 1600, Math.min(g1, ctx.nextG - 4800));
+      if (ctx.next) { CUT.set(ctx.next.s + ":" + ctx.next.a, qb != null ? qb : g1); if (CUT.size > 20) CUT.delete(CUT.keys().next().value); }
+    }
     const from = Math.max(0, RING.n - RING.cap), idx = [];
     for (let n = from; n < RING.n; n++) { const k = n % RING.cap; if (RING.g[k] >= g0 && RING.g[k] <= g1) idx.push(k); }
     if (idx.length < 10) return;
@@ -623,6 +700,7 @@ async function diagVerse(V, ctx = {}) {
 const cloneM = m => m ? Object.assign(new DUR.Median(m.n), { v: m.v.slice() }) : new DUR.Median(60);
 const cloneRate = R => ({ short: cloneM(R.short), tabii: cloneM(R.tabii), tempo: cloneM(R.tempo) });
 async function diagRun(A) {
+  if (self.__reco.capture) self.__reco.capture.push(A); // (essais : ce que l'analyse a reçu)
   const ref = refOf(A.s, A.a);
   const r = await AN.analyze({ s: A.s, a: A.a, lp: A.lp, T: A.T, energy: A.en, rate: A.rate, needStart: A.needStart, needEnd: A.needEnd, extra: A.extra, ref, level: REF.level, debug: DBG });
   if (DBG) console.log("RECO diag", A.s + ":" + A.a, JSON.stringify(A.range), ref ? "avec le récitateur" : "sans le récitateur", A.needStart ? "début attendu" : "", A.needEnd ? "fin attendue" : "", JSON.stringify(r.words.map(z => [z.w, z.items.map(i => i.kind).join("+")])));

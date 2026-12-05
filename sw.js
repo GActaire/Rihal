@@ -1,8 +1,8 @@
 // Rihal — fonctionne hors ligne une fois ouvert
-const CACHE = "rihal-v22";
+const CACHE = "rihal-v23";
 const MODELS = "rihal-models-v1"; // modèle de reconnaissance (géré par reco.js) + moteur onnxruntime
 const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.24.2/";
-const SHELL = ["./", "index.html", "app.js?v=19", "worker.js?v=19", "engine.js?v=19", "search.js?v=19", "reco.js?v=19", "voix.js?v=19", "duree.js?v=19", "analyse.js?v=19", "plan.js?v=19", "data/meta.js?v=19", "manifest.json", "favicon.svg", "logo192.png", "logo512.png", "fonts/AmiriQuran.woff", "parler-arabe.html"];
+const SHELL = ["./", "index.html", "app.js?v=20", "worker.js?v=20", "engine.js?v=20", "search.js?v=20", "reco.js?v=20", "voix.js?v=20", "duree.js?v=20", "analyse.js?v=20", "plan.js?v=20", "data/meta.js?v=20", "ia.js?v=20", "arabe.js?v=20", "data/medine.js?v=20", "manifest.json", "favicon.svg", "logo192.png", "logo512.png", "fonts/AmiriQuran.woff", "parler-arabe.html"];
 self.addEventListener("install", e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).catch(() => {})); self.skipWaiting(); });
 self.addEventListener("activate", e => {
   // on garde le modèle ; l'ancien modèle (v7, transformers) et les anciennes versions sont supprimés pour libérer de la place

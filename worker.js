@@ -1,5 +1,5 @@
 // Rihal — tout le calcul en arrière-plan : l'écran reste fluide.
-importScripts("engine.js?v=19");
+importScripts("engine.js?v=20");
 const E = self.MiroirEngine, SR = E.SR;
 const refs = new Map(); // "récitateur|verset" -> référence préparée
 let S = null;           // séance d'enregistrement en cours
@@ -527,14 +527,15 @@ function finish() {
       snr: st.peak - floor, followed: S.reach.filter(f => f >= 0.85).length, reached: S.reach.length
     });
   }
+  // (la reconnaissance finit d'écouter ce qui reste, puis juge le dernier verset)
+  if (P) P.postMessage({ t: "end" });
   postMessage({ t: "finished" });
   S = null;
 }
 
 function stop() {
   SC = null;
-  if (P) P.postMessage({ t: "end" });
-  if (!S) { postMessage({ t: "finished" }); return; }
+  if (!S) { if (P) P.postMessage({ t: "end" }); postMessage({ t: "finished" }); return; }
   if (!S.silence && S.tracker && S.tracker.started && S.u16.reduce((s, a) => s + a.length, 0) > SR * 0.8) endVerse(false);
   finish();
 }
