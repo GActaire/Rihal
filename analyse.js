@@ -9,8 +9,8 @@
 //    avec les signes d'arrêt du mushaf : ۘ arrêt obligatoire, ۙ arrêt interdit, et la nature des mots).
 // Fonctionne dans le fil de la reconnaissance (reco.js) et dans les tests (Node).
 import { TOKENS } from "./tilawa/recitation/tokens.js";
-import * as VX from "./voix.js?v=18";
-import * as DUR from "./duree.js?v=18";
+import * as VX from "./voix.js?v=19";
+import * as DUR from "./duree.js?v=19";
 import { SIMILAR_VERSE_RULE, similarVerseEligible, similarVersePick } from "./tilawa/recitation/structural.js";
 
 // écriture phonétique du modèle -> texte lisible (lettres doublées = chadda, voyelles longues simplifiées)
@@ -113,27 +113,39 @@ export function createAnalyzer(raw, opts = {}) {
     return similarVersePick(cands, SIMILAR_VERSE_RULE)[0] || null;
   }
 
-  // I = { s, a, lp, T, energy, rate, needStart, needEnd, extra: [{ w, item }] }
+  // I = { s, a, lp, T, energy, rate, needStart, needEnd, extra: [{ w, item }], ref (signature du récitateur), level }
+  // level : exigence (1 normal, 2 exigeant, 3 très exigeant)
   async function analyze(I) {
     const { s, a, lp, T } = I;
     const W = verseWords(s, a), units = VX.verseUnits(W.map(z => z[1])), aw = W.map(z => z[2]), nw = W.length;
+    const ref = I.ref && I.ref.ok && I.ref.n === units.ids.length ? I.ref : null, level = I.level || 2;
     const d = VX.diagnose(lp, T, units);
+    // où tombe chaque lettre dans son mot (pour la montrer dans le texte) : la lettre, et combien de fois elle vient avant
+    const sb = t => (t || "").replace(/[َُِۜڇ]/g, "")[0] || "";
+    const at = k => { if (k == null || k < 0 || k >= units.ids.length) return null; const c = sb(TOKENS[units.ids[k]]); let occ = 0; for (let j = k - 1; j >= 0 && units.word[j] === units.word[k]; j--) if (sb(TOKENS[units.ids[j]]) === c) occ++; return { c, occ }; };
     // alignement du texte sur ce qui a été entendu : mots oubliés ou ajoutés, hamza, idghâm, début et fin, arrêts…
     let al = null, gp = [], bords = [];
     try {
       al = DUR.forceAlign(lp, T, units.ids, undefined, undefined, units.word);
-      const all = DUR.gaps(lp, T, units, al, { needStart: !!I.needStart, needEnd: !!I.needEnd, text: aw, energy: I.energy || null });
+      const all = DUR.gaps(lp, T, units, al, { needStart: !!I.needStart, needEnd: !!I.needEnd, text: aw, energy: I.energy || null, ref, level });
       bords = all.filter(x => x.kind === "bord");
       gp = all.filter(x => x.kind !== "bord" && x.sure);
     } catch (err) { if (I.debug) console.log("ANALYSE écarts", err); }
-    // durée des madds et des ghunna, mesurée sur ta voix, à ton rythme
-    let dur = null;
+    // durée des madds et des ghunna, mesurée sur ta voix, à ton rythme (et comparée au récitateur, s'il est prêt)
+    let dur = null, tempo = null;
     try {
-      const r = DUR.measure(lp, T, units, I.rate || DUR.newRate(), I.energy || null, al);
-      dur = r.unit ? r.items.map(x => ({ w: x.w, kind: x.kind, exp: x.exp, got: x.got, raw: x.raw, verdict: x.verdict, sure: x.sure, end: x.end, pause: x.pause })) : null;
+      const r = DUR.measure(lp, T, units, I.rate || DUR.newRate(), I.energy || null, al, ref, level);
+      tempo = r.unit ? r.unit.tempo : null;
+      dur = r.unit ? r.items.filter(x => x.kind === "madd" || x.kind === "ghunna").map(x => ({ w: x.w, kind: x.kind, exp: x.exp, got: x.got, raw: x.raw, verdict: x.verdict, sure: x.sure, end: x.end, pause: x.pause, ...(x.ratio != null ? { ratio: x.ratio, refGot: x.refGot } : {}) })) : null;
+      // chadda trop brève, voyelle brève allongée : vues seulement en comparant au récitateur
+      if (r.unit) for (const x of r.items) {
+        if (x.kind !== "chadda" && x.kind !== "allonge") continue;
+        const b = x.tok.replace(/[َُِ]+$/, ""), v = x.tok.slice(b.length);
+        gp.push(x.kind === "chadda" ? { w: x.w, u: x.k, kind: "chadda", heard: b[0] + v, expected: x.tok, sure: true, refRatio: x.ratio } : { w: x.w, u: x.k, kind: "allonge", expected: x.tok, sure: true, refRatio: x.ratio });
+      }
     } catch (err) { if (I.debug) console.log("ANALYSE durées", err); }
     // les « en trop » viennent surtout du verset voisin ou d'une reprise : on ne les signale pas
-    const words = d.words.map(z => ({ w: z.w, text: aw[z.w], changed: z.changed, heard: z.heardUnits, items: (z.changed ? z.items : z.items.filter(i => !i.weak)).filter(i => i.kind !== "ajout") })).filter(z => z.items.length);
+    const words = d.words.map(z => ({ w: z.w, text: aw[z.w], changed: z.changed, heard: z.heardUnits, items: (z.changed ? z.items : z.items.filter(i => !i.weak)).filter(i => i.kind !== "ajout").map(i => i.u != null && !i.at ? { ...i, at: at(i.u) } : i) })).filter(z => z.items.length);
     // plusieurs mots manquants d'affilée vus seulement par le décodage : saut de passage ou suivi en avance (l'alignement tranche)
     const allOm = z => z.items.every(i => i.kind === "oubli"), om = new Set(words.filter(allOm).map(z => z.w)), drop = new Set();
     for (const w of om) { let a0 = w, b0 = w; while (om.has(a0 - 1)) a0--; while (om.has(b0 + 1)) b0++; if (b0 - a0 + 1 >= 3) for (let k = a0 - 1; k <= b0 + 1; k++) drop.add(k); }
@@ -159,8 +171,9 @@ export function createAnalyzer(raw, opts = {}) {
       "fin-oubliee": x => ({ kind: "fin-oubliee", expected: aw.slice(wordsOf(x)[0]).join(" "), n: nw - wordsOf(x)[0] }),
       mutashabih: x => ({ kind: "mutashabih", src: x.src, expected: x.expected, omission: x.omission, span: x.span }),
       ordre: x => ({ kind: "ordre", expected: wordsOf(x).map(w => aw[w]).join(" "), before: x.before >= 0 && x.before < nw ? aw[x.before] : "" }),
-      chadda: x => ({ kind: "chadda", heard: phonText(x.heard), expected: phonText(x.expected) }),
-      lettre: x => ({ kind: "lettre", heard: phonText(x.heard), expected: phonText(x.expected), twin: true }),
+      chadda: x => ({ kind: "chadda", heard: phonText(x.heard), expected: phonText(x.expected), ...(x.refRatio != null ? { short: x.refRatio } : {}) }),
+      lettre: x => ({ kind: "lettre", heard: phonText(x.heard), expected: phonText(x.expected), twin: x.twin !== false }),
+      allonge: x => ({ kind: "allonge", expected: phonText(x.expected), letter: sb(x.expected), vowel: (x.expected.match(/[َُِ]$/) || [""])[0], times: x.refRatio }),
       "lettre-oubliee": x => ({ kind: "lettre", heard: "", expected: x.expected, missing: true, ...(x.start ? { start: true } : {}), ...(x.throat ? { throat: true } : {}), ...(x.nun ? { nun: true, tanwin: !!x.tanwin } : {}) }),
       hamza: x => ({ kind: "hamza", expected: x.expected }),
       idgham: x => ({ kind: "idgham", heard: x.heard, expected: x.expected }),
@@ -184,6 +197,8 @@ export function createAnalyzer(raw, opts = {}) {
     const zOf = w => { let z = words.find(q => q.w === w); if (!z) { z = { w, text: aw[w], changed: false, heard: "", items: [] }; words.push(z); } return z; };
     for (const x of gp) {
       const it = ITEM[x.kind] && ITEM[x.kind](x); if (!it) continue;
+      if (x.u != null) { const p = at(x.u); if (p) it.at = p; it.u = x.u; }
+      if (x.ref) it.ref = x.ref; // { user, ref } : à quel point le modèle a entendu autre chose chez toi / la bonne lettre chez lui
       const z = zOf(x.w);
       if (WHOLE.has(x.kind)) {
         if (z.items.some(i => i.kind === "mutashabih" || i.kind === "glisse")) continue; // déjà expliqué par un passage d'un autre verset
@@ -196,7 +211,7 @@ export function createAnalyzer(raw, opts = {}) {
         // (cont : même écart, déjà expliqué sur le premier mot ; le mot est marqué, sans seconde fiche)
         if (["fin", "fin-oubliee", "debut-oublie", "ordre"].includes(x.kind)) for (const w of wordsOf(x)) if (w !== x.w) { const z2 = zOf(w); z2.items = [x.kind === "fin" || x.kind === "ordre" ? { ...it, cont: true } : { kind: "oubli", expected: aw[w], part: x.kind, cont: true }]; z2.changed = true; z2.alt = null; }
       }
-      else if (!z.items.some(i => i.kind === it.kind && i.expected === it.expected && i.heard === it.heard)) z.items.push(it);
+      else if (!z.items.some(i => i.kind === it.kind && ((it.u != null && i.u === it.u) || (i.expected === it.expected && i.heard === it.heard)))) z.items.push(it);
     }
     // glissement vers un autre verset, verset sauté… (vus par le suivi, en direct)
     for (const e of I.extra || []) { if (e.w < 0 || e.w >= nw) continue; const z = zOf(e.w); z.items = [e.item, ...z.items.filter(i => !["oubli", "change"].includes(i.kind))]; z.changed = true; z.alt = null; }
@@ -224,7 +239,16 @@ export function createAnalyzer(raw, opts = {}) {
       }
     }
     for (const z of words) if (z.alt || z.items.some(i => MEMO_KINDS.includes(i.kind))) z.memo = true;
-    return { words, dur, aw, pz };
+    // où est chaque mot dans le son (trames de 40 ms) : pour réécouter ce que tu as dit
+    let wf = null;
+    if (al) {
+      wf = Array.from({ length: nw }, () => null);
+      for (let k = 0; k < units.ids.length; k++) {
+        const w = units.word[k]; if (al.on[k] < 0 || al.skipped[k] || w < 0 || w >= nw) continue;
+        if (!wf[w]) wf[w] = [al.on[k], al.end[k]]; else wf[w][1] = Math.max(wf[w][1], al.end[k]);
+      }
+    }
+    return { words, dur, aw, pz, wf, tempo, ref: !!ref };
   }
 
   // mots d'un verset en écriture phonétique, sans les durées (pour comparer deux passages)

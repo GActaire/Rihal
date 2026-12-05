@@ -5,6 +5,14 @@ window.__miroirApp = true;
 const SR = 16000, HOP = 160;
 const $ = id => document.getElementById(id);
 const el = (tag, cls, txt) => { const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; };
+const AR_RUN = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]+(?:[\s\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]*[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF])?/g;
+function rich(e, t) { // ajoute t à e, les passages arabes dans la police du mushaf
+  t = String(t == null ? "" : t); let at = 0;
+  for (const m of t.matchAll(AR_RUN)) { if (m.index > at) e.appendChild(document.createTextNode(t.slice(at, m.index))); const b = document.createElement("bdi"); b.className = "arq"; b.dir = "rtl"; b.textContent = m[0]; e.appendChild(b); at = m.index + m[0].length; }
+  if (at < t.length) e.appendChild(document.createTextNode(t.slice(at)));
+  return e;
+}
+const elr = (tag, cls, txt) => rich(el(tag, cls), txt);
 const pad3 = n => String(n).padStart(3, "0");
 const fsec = f => (f * HOP + 200) / SR;
 const store = { get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (_) { return d; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (_) {} } };
@@ -23,13 +31,13 @@ const RECITERS = [
   { id: 103, name: "Muhammad al-Luhaidan (base quran-word-timings)", short: "al-Luhaidan", ref: "luhaidan", surah: true }
 ];
 const recInfo = id => RECITERS.find(r => r.id === id) || RECITERS[0];
-const settings = () => ({ rec: 6, multi: true, asr: true, tajweed: false, repGoal: 0, ...store.get("settings", {}) });
+const settings = () => ({ rec: 6, multi: true, asr: true, tajweed: false, repGoal: 0, strict: "auto", ...store.get("settings", {}) });
 const saveSettings = p => store.set("settings", { ...settings(), ...p });
 
 let chapters = [], S = null, cur = 0, ctx = null, playing = null, calibMode = false;
 let wordEls = [], veEls = [], results = [], usrBufs = [];
 let rec = null, listen = null, pendingStart = false;
-const worker = new Worker("worker.js?v=18");
+const worker = new Worker("worker.js?v=19");
 
 /* ---------- petite base locale (IndexedDB) ---------- */
 let dbp = null;
@@ -215,6 +223,23 @@ function wordAtT(wt, f, total) {
 
 /* préparation des versets : audio décodé ici, référence calculée dans le worker */
 const prep = new Map(), bufs = new Map();
+// le récitateur de référence, aussi écouté par la reconnaissance : elle juge tes lettres et tes durées par rapport à lui
+const refX = new Map();
+function sendRef(key) {
+  const x = refX.get(key); if (!x || !AS.w) return;
+  const [r, k] = key.split("|");
+  const c = new Float32Array(x);
+  AS.w.postMessage({ t: "ref", rec: +r, s: +k.slice(0, 3), a: +k.slice(3), x16: c }, [c.buffer]);
+}
+// exigence : choisie, ou automatique (exigeante, puis très exigeante quand tes derniers versets sont presque tous justes)
+const LEVEL_NAME = { 1: "normale", 2: "exigeante", 3: "très exigeante" };
+function strictLevel() {
+  const v = settings().strict || "auto";
+  if (v !== "auto") return Math.max(1, Math.min(3, +v || 2));
+  const P = store.get("prog", {}), recent = Object.values(P).filter(e => e && e.d).sort((a, b) => a.d < b.d ? 1 : a.d > b.d ? -1 : 0).slice(0, 40);
+  return recent.length >= 20 && recent.filter(e => e.st === 0).length / recent.length >= 0.85 ? 3 : 2;
+}
+function sendLevel() { if (AS.w) AS.w.postMessage({ t: "level", v: strictLevel() }); }
 const keyOf = (vi, rec) => `${rec || settings().rec}|${S.v[vi].k}`;
 function prepVerse(vi, rec) {
   rec = rec || settings().rec;
@@ -236,6 +261,7 @@ function prepVerse(vi, rec) {
     }
     bufs.set(key, buf);
     const copy = new Float32Array(x16);
+    if (rec === settings().rec) { refX.set(key, x16); while (refX.size > 8) refX.delete(refX.keys().next().value); sendRef(key); }
     worker.postMessage({ t: "prep", key, x16: copy, words: V.w.map(x => x[0]), segs: R.s }, [copy.buffer]);
     return { buf, wt: wordTimes(V, rec) };
   })().catch(() => null);
@@ -264,6 +290,7 @@ function tile(c) {
   return b;
 }
 function renderHome() {
+  updateAutoBtn();
   const q = $("q").value.trim().toLowerCase();
   const norm = s => (s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ'ʿʾ-]/g, "");
   const nq = norm(q);
@@ -274,18 +301,68 @@ function renderHome() {
   if (last && chapters[last.s - 1]) {
     const c = chapters[last.s - 1];
     r.hidden = false; r.textContent = "";
-    const t = el("span"); t.appendChild(el("span", null, "Reprendre ")); t.appendChild(el("b", null, `${c.n}, verset ${last.v + 1}`));
+    const t = el("span"); t.appendChild(el("span", "rs-k", "Reprendre")); t.appendChild(el("b", null, `${c.n}, verset ${last.v + 1}`));
     r.appendChild(t); r.appendChild(el("span", "ar-name", c.a || ""));
     r.onclick = () => { location.hash = "s" + c.id; };
   } else r.hidden = true;
+}
+/* ---------- Réglages ---------- */
+function renderReglages() {
   const st = settings(), sel = $("recSel");
-  if (!sel.options.length) RECITERS.forEach(r => { const o = el("option", null, r.name); o.value = r.id; sel.appendChild(o); });
+  if (!sel.options.length) RECITERS.forEach(r => { const o = el("option", null, r.short || r.name); o.value = r.id; sel.appendChild(o); });
   sel.value = st.rec; $("multi").checked = !!st.multi;
   hifzCard(); objCard(); asrUi(); vxCard();
   const v = store.get("voice", null), cs = $("calibState");
-  cs.textContent = v ? `Voix étalonnée le ${new Date(v.profile.date).toLocaleDateString("fr-FR")}` : "Pas encore étalonnée";
+  cs.textContent = v ? `Étalonnée le ${new Date(v.profile.date).toLocaleDateString("fr-FR")} : bruit de ton micro, ton rythme.` : "Une minute : le bruit autour de toi et ton rythme (Al-Fatiha, Al-Kawthar).";
   $("calibBtn").textContent = v ? "Refaire" : "Étalonner";
   $("calibCard").classList.toggle("done", !!v);
+  const sv = String(st.strict || "auto");
+  document.querySelectorAll("#strictSeg button").forEach(b => b.classList.toggle("on", b.dataset.v === sv));
+  const lv = strictLevel();
+  $("strictNote").textContent = sv === "auto"
+    ? `Automatique : ${LEVEL_NAME[lv]} en ce moment. Elle passe à « très exigeante » quand tes 20 à 40 derniers versets sont presque tous justes.`
+    : lv === 1 ? "Normale : seulement les erreurs nettes. Bien pour débuter." : lv === 2 ? "Exigeante : les écarts plus fins aussi (voyelles, lettres proches, durées), surtout là où le récitateur est très net." : "Très exigeante : le moindre écart par rapport au récitateur est relevé. Pour peaufiner ce que tu connais déjà bien.";
+}
+document.querySelectorAll("#strictSeg button").forEach(b => b.addEventListener("click", () => { saveSettings({ strict: b.dataset.v }); sendLevel(); renderReglages(); }));
+
+/* ---------- Arabe : méthode de Médine (la conversation et les exercices s'ouvrent dans parler-arabe.html) ---------- */
+const AR_LS = "rihal_parler_arabe_v1", TOMES = { 1: 23, 2: 31, 3: 34 };
+const arGet = () => { try { const o = JSON.parse(localStorage.getItem(AR_LS)) || {}; o.tome = o.tome || 1; o.lessons = o.lessons || { 1: o.lesson || 1, 2: 1, 3: 1 }; return o; } catch (_) { return { tome: 1, lessons: { 1: 1, 2: 1, 3: 1 } }; } };
+const arSet = o => { try { o.lesson = o.lessons[o.tome]; localStorage.setItem(AR_LS, JSON.stringify(o)); } catch (_) {} };
+const AR_ACTS = [
+  ["conv", "Conversation", "Discute à l'oral avec un professeur IA, au niveau de tes leçons.", "#0a84ff", "M21 6h-2v9H6v2c0 .55.45 1 1 1h11l4 4V7c0-.55-.45-1-1-1Zm-4 6V3c0-.55-.45-1-1-1H3c-.55 0-1 .45-1 1v14l4-4h10c.55 0 1-.45 1-1Z"],
+  ["cours", "Cours de la leçon", "La règle de la leçon expliquée simplement, avec des exemples, puis une petite question.", "#34c759", "M12 3 1 9l11 6 9-4.91V17h2V9L12 3Zm-6.82 9.18v4L12 20l6.82-3.82v-4L12 16l-6.82-3.82Z"],
+  ["vocab", "Vocabulaire", "Les mots de tes leçons en questions-réponses, à l'oral ou à l'écrit.", "#ff9500", "M12.87 15.07 10.33 12.56l.03-.03A17.5 17.5 0 0 0 14.07 6H17V4h-7V2H8v2H1v2h11.17C11.5 7.92 10.44 9.75 9 11.35 8.07 10.32 7.3 9.19 6.69 8h-2c.73 1.63 1.73 3.17 2.98 4.56l-5.09 5.02L4 19l5-5 3.11 3.11.76-2.04ZM18.5 10h-2L12 22h2l1.12-3h4.75L21 22h2l-4.5-12Zm-2.62 7 1.62-4.33L19.12 17h-3.24Z"],
+  ["exos", "Exercices", "Transforme, complète, traduis : corrigé à chaque réponse.", "#af52de", "M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25ZM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83Z"]
+];
+function renderArabe() {
+  const v = $("arabe"); v.textContent = "";
+  const o = arGet(), max = TOMES[o.tome], L = Math.max(1, Math.min(max, o.lessons[o.tome] || 1));
+  const head = el("header", "lt"); const hl = el("div"); hl.appendChild(el("h1", null, "Arabe")); hl.appendChild(el("p", "lt-sub", "Méthode de Médine : parle, comprends, retiens.")); head.appendChild(hl); head.appendChild(el("span", "lt-ar", "العَرَبِيَّة")); v.appendChild(head);
+  const hero = el("div", "ar-hero"); const ht = el("div"); ht.appendChild(el("b", null, `Tome ${o.tome} · leçon ${L}`)); ht.appendChild(el("span", null, L > 1 ? `Tu as vu les leçons 1 à ${L} : tout ce que propose Rihal reste à ce niveau.` : "Tout ce que propose Rihal reste au niveau de ta leçon.")); hero.appendChild(ht); hero.appendChild(el("span", "ah-ar", "دُرُوسُ اللُّغَةِ")); v.appendChild(hero);
+  // tome et leçon
+  v.appendChild(el("div", "group-h", "Où en es-tu ?"));
+  const g = el("div", "group"), box = el("div", "cell-box");
+  const seg = el("div", "seg"); [1, 2, 3].forEach(t => { const b = el("button", t === o.tome ? "on" : null, "Tome " + t); b.onclick = () => { o.tome = t; arSet(o); renderArabe(); }; seg.appendChild(b); }); box.appendChild(seg);
+  const row = el("div"); row.style.cssText = "display:flex;justify-content:space-between;align-items:center;gap:12px";
+  const lab = el("div", "c-main"); lab.appendChild(el("b", null, "Dernière leçon vue")); lab.appendChild(el("span", null, `sur ${max} dans le tome ${o.tome}`)); row.appendChild(lab);
+  const st = el("div", "stepper"); const minus = el("button", null, "−"), out = el("output", null, String(L)), plus = el("button", null, "+");
+  minus.disabled = L <= 1; plus.disabled = L >= max;
+  minus.onclick = () => { o.lessons[o.tome] = L - 1; arSet(o); renderArabe(); }; plus.onclick = () => { o.lessons[o.tome] = L + 1; arSet(o); renderArabe(); };
+  st.append(minus, out, plus); row.appendChild(st); box.appendChild(row);
+  const pr = el("div", "ar-prog"); for (let k = 1; k <= max; k++) { const i = el("i", k < L ? "on" : k === L ? "cur" : null); i.title = "Leçon " + k; i.onclick = () => { o.lessons[o.tome] = k; arSet(o); renderArabe(); }; i.style.cursor = "pointer"; pr.appendChild(i); } box.appendChild(pr);
+  g.appendChild(box); v.appendChild(g);
+  // activités
+  v.appendChild(el("div", "group-h", "S'entraîner"));
+  const ga = el("div", "group");
+  AR_ACTS.forEach(([mode, t, sub, col, path]) => {
+    const a = el("a", "cell"); a.href = `parler-arabe.html?mode=${mode}`;
+    const ic = el("span", "c-ico"); ic.style.background = col; ic.innerHTML = `<svg viewBox="0 0 24 24"><path fill="currentColor" d="${path}"/></svg>`; a.appendChild(ic);
+    const m = el("span", "c-main"); m.appendChild(el("b", null, t)); m.appendChild(el("span", null, sub)); a.appendChild(m);
+    a.appendChild(el("span", "chev", "›")); ga.appendChild(a);
+  });
+  v.appendChild(ga);
+  v.appendChild(el("p", "group-f", o.key ? "Clé Gemini enregistrée ✓ — elle reste sur ta tablette." : "La première fois, il faudra coller une clé Gemini gratuite (compte Google, 1 minute) : elle reste sur ta tablette."));
 }
 
 /* ---------- lecture d'une sourate ---------- */
@@ -375,7 +452,7 @@ function updateProg() {
   const n = results.filter(r => r && !r.stub).length;
   $("sProg").textContent = n ? `${n}/${S.v.length} récités` : `verset ${cur + 1}/${S.v.length}`;
 }
-function setStatus(t, kind) { const s = $("status"); s.textContent = t; s.className = "status-line" + (kind ? " k-" + kind : ""); }
+function setStatus(t, kind) { const s = $("status"); s.textContent = ""; rich(s, t); s.className = "status-line" + (kind ? " k-" + kind : ""); }
 
 /* ---------- lumière fluide : la cible vient du worker, l'affichage la rejoint à chaque image ---------- */
 const lit = { tv: -1, tw: -1, tf: 0, tl: -1, tlf: 0, dv: -1, dw: -1, da: 0, db: 0, raf: 0 };
@@ -452,6 +529,37 @@ function clearLight(keepTarget) {
   lit.dv = -1; lit.dw = -1; lit.da = 0; lit.db = 0;
   if (!keepTarget) { lit.tv = -1; lit.tw = -1; }
 }
+
+/* ---------- pendant que tu récites, la lumière suit la reconnaissance vocale ----------
+   Elle sait ce que tu as dit (avec ~0,5 s de retard) : entre deux nouvelles, la lumière avance au rythme de ta voix, au plus
+   d'un mot, et s'arrête quand tu te tais. Plus de lumière qui s'égare quand ta voix ne ressemble pas à celle du récitateur. */
+const AL = { on: false, vi: -1, w: -1, cf: 0, t: 0, rate: 1.6, back: 0, raf: 0, voiceAt: 0, floor: null };
+function asrLight(vi, w, cf) {
+  if (!rec || calibMode || !S || !S.v[vi]) return;
+  const now = performance.now(), p1 = w + (cf || 0);
+  if (vi === AL.vi && AL.on) {
+    const p0 = AL.w + AL.cf;
+    if (p1 < p0 - 1.2) { // il a repris plus haut dans le verset (si ça se confirme)
+      if (++AL.back < 2) return;
+      rewind(vi, w);
+    } else if (p1 < p0) return; // petite hésitation du suivi : on ne recule pas
+    else { const dt = (now - AL.t) / 1000; if (dt > 0.12 && p1 - p0 < 4) AL.rate = 0.75 * AL.rate + 0.25 * Math.max(0.5, Math.min(4, (p1 - p0) / dt)); }
+  } else if (AL.on && AL.vi >= 0 && AL.vi !== vi) finishLight(AL.vi);
+  AL.back = 0; AL.on = true; AL.vi = vi; AL.w = w; AL.cf = cf || 0; AL.t = now;
+  if (!AL.raf) AL.raf = requestAnimationFrame(asrTick);
+}
+function asrTick() {
+  AL.raf = 0;
+  if (!rec || !AL.on || AL.vi < 0 || !S || !S.v[AL.vi]) return;
+  const now = performance.now(), n = S.v[AL.vi].w.length;
+  const voiced = now - AL.voiceAt < 400, dt = Math.min(1.2, (now - AL.t) / 1000);
+  let p = AL.w + AL.cf + (voiced ? dt * AL.rate : 0);
+  p = Math.min(p, AL.w + AL.cf + 1, n - 0.001);
+  const wi = Math.floor(p);
+  setTarget(AL.vi, wi, p - wi, -1, 0);
+  AL.raf = requestAnimationFrame(asrTick);
+}
+function asrLightOff() { AL.on = false; AL.vi = -1; if (AL.raf) cancelAnimationFrame(AL.raf); AL.raf = 0; }
 
 /* ---------- écoute d'al-Husary avec la lumière ---------- */
 async function playFrom(vi) {
@@ -551,6 +659,7 @@ async function startRec() {
 
 function startSession(cap, o) {
   if (H) resetRange();
+  asrLightOff(); AL.floor = null; sendLevel();
   if (!S.t0) S.t0 = Date.now();
   rec = cap; rec.vi = o.i; rec.scanning = false; rec.busy = false;
   cur = o.i;
@@ -661,6 +770,7 @@ function onRecoPos(m) {
     }
   }
   if (H && !inRange(vi)) return;
+  asrLight(vi, w, m.cf);
   prepVerse(vi).then(() => { if (rec && !rec.scanning && S && S.id === m.s) worker.postMessage({ t: "asrPos", i: vi, w, cf: m.cf, end: m.g, ga: m.ga }); });
 }
 function suggestSurah(s, a) {
@@ -686,6 +796,9 @@ async function startAuto() {
   beginScan(cap, false);
 }
 function meter(db) {
+  // voix ou silence (pour la lumière) : au-dessus du bruit de fond habituel
+  AL.floor = AL.floor == null ? db : db < AL.floor ? db : AL.floor + 0.03;
+  if (db > Math.max(AL.floor + 12, -56)) AL.voiceAt = performance.now();
   const v = Math.max(0, Math.min(1, (db + 62) / 42)).toFixed(2);
   $("mic").style.setProperty("--lvl", v);
   const r = document.querySelector(".auto-ring"); if (r) r.style.setProperty("--lvl", v);
@@ -693,7 +806,7 @@ function meter(db) {
 
 function stopRec(fromWorker) {
   if (!rec) return;
-  const r = rec; rec = null;
+  const r = rec; rec = null; asrLightOff();
   closeMic(r);
   if (!fromWorker) worker.postMessage({ t: "stop" });
   $("mic").classList.remove("rec"); $("micIco").hidden = false; $("stopIco").hidden = true; $("mic").style.removeProperty("--lvl");
@@ -751,6 +864,7 @@ worker.onmessage = e => {
       if (S.v[m.i]) setStatus(m.next ? `Recalé : tu es au verset ${S.v[m.i].n}.` : m.back ? `Recalé : tu as repris plus haut dans le verset ${S.v[m.i].n}.` : m.asr ? "Recalé grâce à la reconnaissance de ta voix." : "Recalé sur ta voix.", "ok");
       break;
     case "pos":
+      if (AL.on && asrReady() && !calibMode) break; // la reconnaissance mène la lumière
       if (rec && m.i === rec.vi && m.w >= 0) { if (m.back) rewind(m.i, m.w); setTarget(m.i, m.w, m.f, m.l, m.lf); }
       break;
     case "madd": {
@@ -829,7 +943,7 @@ function restoreStash(except) {
 function clearVerseMarks(vi) {
   if (results[vi]) stash[vi] = results[vi];
   results[vi] = null; delete live[vi];
-  (wordEls[vi] || []).forEach(w => { w.classList.remove("k-court", "k-long", "k-diff", "live"); const s = w.querySelector("sup"); if (s) s.remove(); });
+  (wordEls[vi] || []).forEach(w => { w.classList.remove("k-court", "k-long", "k-diff", "live", ...CAT_CLS); const s = w.querySelector("sup"); if (s) s.remove(); });
   if (veEls[vi]) veEls[vi].classList.remove("st-ok", "st-warn");
 }
 function liveMark(m) {
@@ -841,16 +955,47 @@ function liveMark(m) {
 function markVerse(vi) {
   const res = results[vi]; if (!res) return;
   delete live[vi];
-  (wordEls[vi] || []).forEach(w => { w.classList.remove("k-court", "k-long", "k-diff", "live"); const s = w.querySelector("sup"); if (s) s.remove(); });
+  const had = new Set((wordEls[vi] || []).map((w, k) => /\bk-/.test(w.className) ? k : -1));
+  (wordEls[vi] || []).forEach(w => { w.classList.remove("k-court", "k-long", "k-diff", "live", "fresh", ...CAT_CLS); const s = w.querySelector("sup"); if (s) s.remove(); });
   let n = 0;
   res.items.filter(isBad).forEach(it => {
     n++;
     const w = wordEls[vi][it.w]; if (!w) return;
-    w.classList.add("k-" + it.kind);
-    if (!w.querySelector("sup")) w.appendChild(el("sup", null, SIGN[it.kind]));
+    w.classList.add("k-" + it.kind, "c-" + catOf(it));
+    if (rec && !had.has(it.w)) w.classList.add("fresh"); // nouvelle erreur pendant que tu récites : le mot s'allume un instant
   });
   const ve = veEls[vi];
   ve.classList.remove("st-ok", "st-warn"); ve.classList.add(n ? "st-warn" : "st-ok");
+  if (rec && !calibMode) liveErrs(vi);
+}
+// les 4 familles d'erreurs
+const CATS = { mem: "Mémorisation", pron: "Prononciation", tj: "Tajwid", waqf: "Arrêts" };
+const CAT_CLS = Object.keys(CATS).map(k => "c-" + k);
+const TJ_KINDS = new Set(["idgham", "ikhfa", "iqlab", "izhar", "lam", "wasl", "chadda", "allonge"]);
+function catOf(it) {
+  if (it.asr) {
+    const z = it.asr;
+    if (isMemoZ(z)) return "mem";
+    if (z.items.some(i => i.kind === "arret" || i.kind === "coupure")) return "waqf";
+    if (z.items.some(i => TJ_KINDS.has(i.kind) || i.qalqala)) return "tj";
+    return "pron";
+  }
+  return it.kind === "diff" ? "mem" : "tj"; // madds et ghunna : tajwid
+}
+// pendant la récitation : les erreurs du verset qu'il vient de dire, en clair, au-dessus du micro
+function liveErrs(vi) {
+  const box = $("liveErrs"), res = results[vi]; if (!box) return;
+  const bad = res ? res.items.filter(it => isBad(it) && !isCont(it)) : [];
+  if (!bad.length) { if (box.dataset.v === String(vi)) { box.hidden = true; box.textContent = ""; } return; }
+  box.textContent = ""; box.dataset.v = vi;
+  bad.slice(0, 3).forEach(it => {
+    const b = el("button", "lerr c-" + catOf(it)); b.appendChild(el("i"));
+    b.appendChild(document.createTextNode(headline(it) + " "));
+    const w = el("bdi", null, wordText(vi, it.w)); w.dir = "rtl"; b.appendChild(w);
+    b.onclick = () => openWord(vi, it.w); box.appendChild(b);
+  });
+  if (bad.length > 3) { const m = el("button", "lerr more"); m.appendChild(el("i")); m.appendChild(document.createTextNode(`+${bad.length - 3} · tout voir`)); m.onclick = () => openVerse(vi); box.appendChild(m); }
+  box.hidden = false;
 }
 // les règles, dites simplement
 const RULE = {
@@ -869,7 +1014,7 @@ const rule = it => it.asr ? asrRule(it.asr) : RULE[it.type] || RULE.gen;
 function asrRule(z) {
   if (isMemoZ(z)) return ["Mémorisation", "La reconnaissance a suivi ta récitation mot à mot et l'a comparée au texte : mot, passage ou verset oublié, changé, dans le désordre, ou pris d'un verset qui ressemble (mutashâbihât)."];
   if (z.items.some(i => i.kind === "arret" || i.kind === "coupure")) return ["Arrêts (waqf)", "Le silence entre les mots est mesuré sur ta voix, puis jugé avec les signes d'arrêt du mushaf (ۘ arrêt obligatoire, لا arrêt déconseillé) et la nature des mots (on ne s'arrête pas juste après une préposition ou une particule pour reprendre au mot suivant)."];
-  if (z.items.some(i => ["idgham", "ikhfa", "iqlab", "izhar", "lam", "wasl", "chadda"].includes(i.kind) || i.qalqala)) return ["Tajwid", RULE.asr[1]];
+  if (z.items.some(i => TJ_KINDS.has(i.kind) || i.qalqala)) return ["Tajwid", RULE.asr[1]];
   return RULE.asr;
 }
 function headline(it) {
@@ -922,6 +1067,70 @@ function clipOf(it, res, who) {
 }
 function playClip(it, res, who) { const c = clipOf(it, res, who); return c ? play(who === "usr" ? res.usrBuf : res.refBuf, c[0], c[1]) : 0; }
 function playBoth(it, res) { const d = playClip(it, res, "ref"); setTimeout(() => playClip(it, res, "usr"), (d + 0.45) * 1000); }
+// ta voix, gardée par la reconnaissance pour chaque verset analysé : verset -> mot affiché -> { pcm, sr, a, b }
+const vclips = new Map();
+function keepVoice(vi, audio, W) {
+  if (!audio || !audio.pcm || !audio.ws) return;
+  const vc = vclips.get(vi) || [];
+  audio.ws.forEach((x, mw) => { if (!x) return; const dw = W(mw), o = vc[dw]; vc[dw] = o && o.pcm === audio.pcm ? { ...o, a: Math.min(o.a, x[0]), b: Math.max(o.b, x[1]) } : { pcm: audio.pcm, sr: audio.sr || 16000, a: x[0], b: x[1] }; });
+  vclips.delete(vi); vclips.set(vi, vc);
+  while (vclips.size > 30) vclips.delete(vclips.keys().next().value);
+}
+function pcmBuf(pcm, sr, a, b) {
+  a = Math.max(0, Math.floor(a)); b = Math.min(pcm.length, Math.ceil(b)); if (b - a < 400) return null;
+  const c = audioCtx(), buf = c.createBuffer(1, b - a, sr), d = buf.getChannelData(0);
+  for (let i = a; i < b; i++) d[i - a] = pcm[i] / 32768;
+  return buf;
+}
+// mots w0..w1 (affichés) : chez toi
+function userSpan(vi, w0, w1) {
+  const vc = vclips.get(vi); if (!vc) return null;
+  let pcm = null, a = Infinity, b = -Infinity, sr = 16000;
+  for (let w = w0; w <= w1; w++) { const x = vc[w]; if (!x) continue; if (pcm && x.pcm !== pcm) continue; pcm = x.pcm; sr = x.sr; a = Math.min(a, x.a); b = Math.max(b, x.b); }
+  return pcm ? { pcm, sr, a, b } : null;
+}
+function playUser(vi, w0, w1) {
+  const u = userSpan(vi, w0, w1); if (!u) return 0;
+  const buf = pcmBuf(u.pcm, u.sr, u.a - 0.12 * u.sr, u.b + 0.22 * u.sr); return buf ? play(buf, 0, buf.duration) : 0;
+}
+// … chez le récitateur (minutage mot à mot de quran.com)
+const hasRefTimes = vi => { const V = S && S.v[vi], r = V && V.r && V.r[settings().rec]; return !!(r && r.s && r.s.length) || !V || !V.r; };
+async function playRef(vi, w0, w1) {
+  const p = await prepVerse(vi); if (!p) return 0;
+  const wt = p.wt; if (!wt[w0] || !wt[w1]) return 0;
+  return play(p.buf, wt[w0][0] / 100 - 0.1, wt[w1][1] / 100 + 0.2);
+}
+async function playRefThenUser(vi, w0, w1) {
+  const d = await playRef(vi, w0, w1);
+  setTimeout(() => playUser(vi, w0, w1), (d + 0.5) * 1000);
+}
+// mots concernés par une correction (une fin de verset changée en couvre plusieurs)
+function wordsOf(vi, it) {
+  const n = S.v[vi].w.length, z = it.asr, i0 = z && z.items[0];
+  if (!i0) return [it.w, it.w];
+  if (i0.kind === "fin" || i0.kind === "fin-oubliee") return [it.w, n - 1];
+  if (i0.kind === "debut-oublie") return [0, Math.min(n - 1, it.w + Math.max(0, (i0.n || 1) - 1))];
+  if (i0.kind === "mutashabih") return [it.w, Math.min(n - 1, it.w + Math.max(1, i0.span || 1) - 1)];
+  if (i0.kind === "glisse") return [Math.max(0, it.w - 1), Math.min(n - 1, it.w + 2)];
+  if (i0.kind === "ordre") return [it.w, Math.min(n - 1, it.w + 1)];
+  if (i0.kind === "verset-saute") return [0, n - 1];
+  return [it.w, it.w];
+}
+const ICO_PLAY = '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>', ICO_BOTH = '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M3 5v14l7-7-7-7Zm8 0v14l10-7-10-7Z"/></svg>';
+function playRow(vi, it, res) {
+  const row = el("div", "play-row");
+  const mk = (cls, ico, t, sub, fn, ok) => { const b = el("button", "pbtn " + cls); b.innerHTML = ico; b.appendChild(el("span", null, t)); b.appendChild(el("small", null, sub)); b.disabled = !ok; b.onclick = async () => { b.classList.add("playing"); const d = await fn(); setTimeout(() => b.classList.remove("playing"), Math.max(300, (d || 0) * 1000)); }; row.appendChild(b); };
+  const [w0, w1] = wordsOf(vi, it), name = (res && res.recName) || recInfo(settings().rec).short;
+  // durées repérées par la comparaison au son du récitateur (worker) : leurs propres extraits ; sinon, mot par mot
+  const dtwU = res && res.usrBuf && (it.usrW || it.usr), dtwR = res && res.refBuf && (it.refW || it.ref);
+  const uOk = !!dtwU || !!userSpan(vi, Math.max(0, w0 - (it.asr && isMemoZ(it.asr) ? 1 : 0)), w1), rOk = !!dtwR || hasRefTimes(vi);
+  const pu = () => dtwU ? playClip(it, res, "usr") : playUser(vi, Math.max(0, w0 - (it.asr && isMemoZ(it.asr) && !userSpan(vi, w0, w1) ? 1 : 0)), w1);
+  const pr = () => dtwR ? playClip(it, res, "ref") : playRef(vi, w0, w1);
+  mk("me", ICO_PLAY, "Ta voix", "ce que tu as dit", pu, uOk);
+  mk("ref", ICO_PLAY, name, "comment le dire", pr, rOk);
+  mk("both", ICO_BOTH, "Lui, puis toi", "pour comparer", async () => { const d = await pr(); setTimeout(pu, ((d || 0) + 0.5) * 1000); return (d || 0) + 1.5; }, uOk && rOk);
+  return row;
+}
 
 // « temps » dessinés : ce qu'il fallait, ce que tu as fait
 function dots(n, max, cls) {
@@ -930,12 +1139,14 @@ function dots(n, max, cls) {
   return box;
 }
 function beats(it, res) {
-  if (it.exp == null || it.got == null) return null;
-  const max = Math.min(12, Math.max(it.exp + (it.type === "muttasil" || it.type === "munfasil" ? 1 : 0), Math.ceil(it.got)));
+  if (it.exp == null || it.got == null || it.asr) return null;
+  const want = it.refGot != null ? Math.max(1, it.refGot) : it.exp;
+  const max = Math.min(12, Math.max(want, it.exp + (it.type === "muttasil" || it.type === "munfasil" ? 1 : 0), Math.ceil(it.got)));
   const b = el("div", "beats");
   const row = (lab, n, cls) => { const r = el("div", "beat-row"); r.appendChild(el("span", "beat-lab", lab)); r.appendChild(dots(n, max, cls)); r.appendChild(el("span", "beat-n", tps(n))); return r; };
-  b.appendChild(row(it.type === "arid" ? res.recName || "Récitateur" : "Attendu", it.exp, "ref"));
+  b.appendChild(row(it.refGot != null || it.type === "arid" ? (res && res.recName) || "Récitateur" : "Attendu", want, "ref"));
   b.appendChild(row("Toi", it.got, "usr"));
+  if (it.refGot != null) b.appendChild(el("p", "bar-note", `Mesuré à ton rythme : ${(res && res.recName) || "le récitateur"} tient ce madd ${tps(it.refGot)}, la règle en demande ${it.type === "muttasil" || it.type === "munfasil" ? "4 à 5" : it.type === "arid" ? "2, 4 ou 6" : it.exp}.`));
   return b;
 }
 
@@ -1023,11 +1234,36 @@ function refButtons(vi, it, res) {
   }
   return acts;
 }
-// le mot, avec la lettre fautive en couleur (là où il faut allonger ou raccourcir)
+// le mot, avec la lettre fautive en couleur (voyelle, lettre, madd…)
+const LETTER_OF = { "ء": "ءأإؤئٔ", "ا": "اٰآ", "ۥ": "وۥ", "ۦ": "يىۦ", "ں": "ن", "۾": "مب", "ي": "يى" };
+function letterSpan(txt, at) {
+  if (!at || !at.c) return null;
+  const set = LETTER_OF[at.c] || at.c, cl = clusters(txt);
+  let n = 0, last = null;
+  for (const c of cl) if (set.includes(txt[c[0]])) { if (n === at.occ) return c; n++; last = c; }
+  return last;
+}
 function wordWithLetter(vi, it) {
-  const box = el("div", "word");
-  if (!it.lets || it.li == null || !it.lets[it.li] || it.kind === "diff") { box.textContent = wordText(vi, it.w); return box; }
-  it.lets.forEach((l, k) => { const sp = el("span", k === it.li || k === it.li - 1 ? "wl-on k-" + it.kind : null, disp(l)); box.appendChild(sp); });
+  const box = el("div", "word"), txt = wordText(vi, it.w);
+  if (it.lets && it.li != null && it.lets[it.li] && it.kind !== "diff") { it.lets.forEach((l, k) => box.appendChild(el("span", k === it.li || k === it.li - 1 ? "hl" : null, disp(l)))); return box; }
+  const i0 = it.asr && it.asr.items.find(i => i.at && !i.weak);
+  const c = i0 && !isMemoZ(it.asr) ? letterSpan(txt, i0.at) : null;
+  if (!c) { box.textContent = txt; return box; }
+  box.append(txt.slice(0, c[0]), el("span", "hl", txt.slice(c[0], c[1])), txt.slice(c[1]));
+  return box;
+}
+// « Tu as dit » / « Il faut dire », côte à côte
+function compareBox(vi, it) {
+  let pairs = [], notes = [];
+  if (it.asr) ({ pairs, notes } = asrPairs(it.asr));
+  else if (it.syl && it.exp != null && it.got != null && it.kind !== "ok" && it.kind !== "diff") pairs = [[stretch(it.syl, (it.got - 1) * 2) + `  (${tps(it.got)})`, stretch(it.syl, (it.exp - 1) * 2) + `  (${tps(it.exp)})`]];
+  if (!pairs.length && !notes.length) return null;
+  const box = el("div", "cmp");
+  pairs.slice(0, 2).forEach(([said, want]) => {
+    if (said) { const c = el("div", "cmp-col bad"); c.appendChild(el("span", null, "Tu as dit")); const b = el("bdi", null, said); b.dir = "rtl"; c.appendChild(b); box.appendChild(c); }
+    if (want) { const c = el("div", "cmp-col good" + (said ? "" : " wide")); c.appendChild(el("span", null, said ? "Il faut dire" : "À dire")); const b = el("bdi", null, want); b.dir = "rtl"; c.appendChild(b); box.appendChild(c); }
+  });
+  notes.forEach(t => box.appendChild(elr("p", "cmp-note", t)));
   return box;
 }
 // comment le dire : la syllabe étirée, telle que tu l'as dite et telle qu'il faut la dire
@@ -1042,33 +1278,23 @@ function howTo(it) {
   return box;
 }
 function card(vi, it, num, res) {
-  const c = el("article", "card k-" + it.kind); c.id = "it-" + vi + "-" + it.mi + "-" + it.w;
-  const top = el("div", "card-top"), left = el("div", "card-id");
-  left.appendChild(el("span", "num", SIGN[it.kind] || String(num)));
-  const tt = el("div"); tt.appendChild(el("div", "verdict", headline(it)));
-  const [rn] = rule(it);
-  const r = el("div", "rule", rn); if (it.syl) { r.appendChild(document.createTextNode(" · ")); const b = el("bdi", null, disp(it.syl)); b.dir = "rtl"; r.appendChild(b); }
-  tt.appendChild(r); left.appendChild(tt); top.appendChild(left);
-  top.appendChild(wordWithLetter(vi, it));
-  c.appendChild(top);
-  c.appendChild(el("p", "say", verdictLine(it)));
-  // les deux écoutes, en premier : comment tu l'as dit, comment le dire
-  if (it.ref || it.refW) {
-    const two = el("div", "two-listen");
-    const me = el("button", "listen me"); me.appendChild(el("b", null, "▶ Comment tu l'as dit")); me.appendChild(el("span", null, "ta voix, ce mot seul"));
-    const ok = el("button", "listen good"); ok.appendChild(el("b", null, "▶ Comment le dire")); ok.appendChild(el("span", null, res.recName || "récitateur"));
-    me.onclick = () => playClip(it, res, "usr"); ok.onclick = () => playClip(it, res, "ref");
-    if (!res.usrBuf || !(it.usrW || it.usr)) me.disabled = true;
-    if (!res.refBuf) ok.disabled = true;
-    two.append(me, ok); c.appendChild(two);
-  }
-  const hw = it.asr ? asrHowTo(it.asr) : howTo(it); if (hw) c.appendChild(hw);
-  else { const bt = beats(it, res); if (bt) c.appendChild(bt); }
-  if (it.kind !== "ok") { const fix = el("p", "fix"); fix.appendChild(el("strong", null, "Conseil : ")); fix.appendChild(document.createTextNode(advice(it))); c.appendChild(fix); }
+  const cat = it.kind === "ok" ? "ok" : catOf(it);
+  const c = el("article", "card c-" + cat); c.id = "it-" + vi + "-" + it.mi + "-" + it.w;
+  const head = el("div", "card-head");
+  head.appendChild(el("span", "cat", cat === "ok" ? "Juste" : CATS[cat]));
+  head.appendChild(el("span", "card-ref", `Verset ${S.v[vi].n} · mot ${it.w + 1}`));
+  c.appendChild(head);
+  c.appendChild(el("h3", "card-title", headline(it)));
+  c.appendChild(wordWithLetter(vi, it));
+  const cmp = compareBox(vi, it); if (cmp) c.appendChild(cmp);
+  c.appendChild(elr("p", "say", verdictLine(it)));
+  const bt = beats(it, res); if (bt) c.appendChild(bt);
+  if (it.kind !== "verset-saute") c.appendChild(playRow(vi, it, res));
+  if (it.kind !== "ok") { const tip = el("div", "tip"); tip.appendChild(el("b", null, "Comment faire")); rich(tip, advice(it)); c.appendChild(tip); }
   // pour aller plus loin (replié)
-  const more = el("details", "more"); more.appendChild(el("summary", null, "Plus de détails : lettre par lettre, autres récitateurs"));
+  const more = el("details", "more"); more.appendChild(el("summary", null, "Plus de détails"));
   const lc = letterChart(vi, it, res); if (lc) more.appendChild(lc);
-  more.appendChild(el("p", "why", rule(it)[1]));
+  more.appendChild(elr("p", "why", rule(it)[1]));
   if (it.ref || it.refW) more.appendChild(refButtons(vi, it, res));
   if (it.voice && it.kind !== "diff") more.appendChild(el("p", "bar-note", "Mesuré sur ta voix, à ton rythme : ta syllabe courte habituelle sert d'unité (1 temps). Le nombre de temps attendu suit la lecture de Hafs telle qu'al-Husary l'applique."));
   else if (it.compared > 1 && it.kind !== "ok" && it.kind !== "diff") more.appendChild(el("p", "bar-note", `Écart confirmé avec chaque récitateur de comparaison, en tenant compte de ton rythme${store.get("voice", null) ? " et de ta voix" : ""}.`));
@@ -1084,16 +1310,16 @@ function versePreview(vi, res, onWord) {
   const okW = new Set(ok.map(i => i.w));
   S.v[vi].w.forEach((x, wi) => {
     const hit = byW.get(wi);
-    const w = el("span", "vp-w" + (hit ? " k-" + hit[0].kind : okW.has(wi) ? " ok" : ""), disp(x[0]));
-    if (hit) { w.appendChild(el("sup", null, SIGN[hit[0].kind])); w.onclick = () => onWord(hit[0]); }
+    const w = el("span", "vp-w" + (hit ? " bad c-" + catOf(hit[0]) : okW.has(wi) ? " ok" : ""), disp(x[0]));
+    if (hit) w.onclick = () => onWord(hit[0]);
     box.appendChild(w); box.appendChild(document.createTextNode(" "));
   });
   box.appendChild(el("span", "vp-end", S.v[vi].e ? disp(S.v[vi].e[0]) : String(S.v[vi].n)));
   return box;
 }
-function legend() {
-  const l = el("div", "legend");
-  [["ok", "✓", "juste"], ["court", "+", "à allonger"], ["long", "−", "à raccourcir"], ["diff", "?", "mot à revoir"]].forEach(([k, g, t]) => { const i = el("span", "lg"); i.appendChild(el("i", "lg-" + k, g)); i.appendChild(document.createTextNode(t)); l.appendChild(i); });
+function legend(items) {
+  const l = el("div", "legend"), have = new Set((items || []).filter(isBad).map(catOf));
+  [["ok", "juste"], ["mem", "mémorisation"], ["pron", "prononciation"], ["tj", "tajwid"], ["waqf", "arrêts"]].forEach(([k, t]) => { if (k !== "ok" && items && !have.has(k)) return; const i = el("span", "lg"); i.appendChild(el("i", "lg-" + k)); i.appendChild(document.createTextNode(t)); l.appendChild(i); });
   return l;
 }
 function maddCounts(items) {
@@ -1168,7 +1394,7 @@ function openVerse(vi) {
   sc.appendChild(top); body.appendChild(sc);
   const jump = it => { const c = document.getElementById("it-" + vi + "-" + it.mi + "-" + it.w); if (c) { c.scrollIntoView({ block: "start", behavior: "smooth" }); c.classList.add("flash"); setTimeout(() => c.classList.remove("flash"), 900); } };
   body.appendChild(versePreview(vi, res, jump));
-  body.appendChild(legend());
+  body.appendChild(legend(res.items));
   // (un écart qui couvre plusieurs mots — fin changée, mots dans le désordre — n'a qu'une fiche, sur son premier mot)
   bad.forEach((it, i) => { if (!(it.asr && it.asr.items[0] && it.asr.items[0].cont)) body.appendChild(card(vi, it, i + 1, res)); });
   if (good.length) {
@@ -1208,6 +1434,7 @@ function openReport() {
   groups.forEach(([g, lab]) => {
     const its = all.filter(i => i.kind !== "nf" && gOf(i) === g); if (!its.length) return;
     const ok = its.filter(i => i.kind === "ok").length, sh = its.filter(i => i.kind === "court").length, lg = its.filter(i => i.kind === "long").length;
+    // (vert : juste ; violet : à corriger)
     const r = el("div", "rule-row");
     r.appendChild(el("span", "rr-lab", lab));
     const bar = el("div", "rr-bar"); [["ok", ok], ["court", sh], ["long", lg]].forEach(([k, n]) => { if (!n) return; const f = el("i", "rr-" + k); f.style.flex = n; bar.appendChild(f); });
@@ -1217,11 +1444,19 @@ function openReport() {
     if (g !== "extra" && badN >= 2 && badN / its.length > worst) { worst = badN / its.length; tip = sh >= lg ? `Tu raccourcis souvent les ${lab.toLowerCase().replace(/ \(.*/, "")} : prends le temps de compter.` : `Tu allonges souvent les ${lab.toLowerCase().replace(/ \(.*/, "")} : garde un rythme régulier.`; }
   });
   if (box.children.length) { body.appendChild(el("h3", "sub-h", "Par règle")); body.appendChild(box); }
+  // les 4 familles d'un coup d'œil
+  const fam = { mem: 0, pron: 0, tj: 0, waqf: 0 };
+  all.forEach(it => { if (isBad(it) && !isCont(it)) fam[catOf(it)]++; });
+  if (totBad) {
+    const fb = el("div", "h-stats");
+    Object.keys(fam).forEach(k => { const c = el("div", "h-stat"); const b = el("b", null, String(fam[k])); b.style.color = `var(--${k})`; c.appendChild(b); c.appendChild(el("span", null, CATS[k])); fb.appendChild(c); });
+    body.appendChild(fb);
+  }
   const kinds = errorKinds(all);
   if (kinds.length) {
     body.appendChild(el("h3", "sub-h", "Par type d'erreur"));
     const kb = el("div", "rules");
-    kinds.forEach(([lab, n]) => { const r = el("div", "rule-row"); r.appendChild(el("span", "rr-lab", lab)); const bar = el("div", "rr-bar"); const f = el("i", "rr-court"); f.style.flex = n; bar.appendChild(f); const rest = el("i"); rest.style.flex = Math.max(0, kinds[0][1] - n); bar.appendChild(rest); r.appendChild(bar); r.appendChild(el("span", "rr-n", String(n))); kb.appendChild(r); });
+    kinds.forEach(([lab, n]) => { const r = el("div", "rule-row"); r.appendChild(el("span", "rr-lab", lab)); const bar = el("div", "rr-bar"); const f = el("i", "rr-" + (KIND_FAM[lab] || "tj")); f.style.flex = n; bar.appendChild(f); const rest = el("i"); rest.style.flex = Math.max(0, kinds[0][1] - n); bar.appendChild(rest); r.appendChild(bar); r.appendChild(el("span", "rr-n", String(n))); kb.appendChild(r); });
     body.appendChild(kb);
     const [lab, n] = kinds[0];
     if (n >= 2) tip = (tip ? tip + " " : "") + `Ce qui revient le plus : ${lab.toLowerCase()} (${n} fois).` + (KIND_TIP[lab] ? " " + KIND_TIP[lab] : "");
@@ -1232,7 +1467,7 @@ function openReport() {
     const n = countBad(r.items);
     const b = el("button", "vrow");
     const l = el("span", "vr-l"); l.appendChild(el("b", null, `Verset ${S.v[i].n}`));
-    const dt = el("span", "vr-dots"); r.items.filter(x => x.kind !== "nf" && !isCont(x)).forEach(x => dt.appendChild(el("i", "d-" + x.kind)));
+    const dt = el("span", "vr-dots"); r.items.filter(x => x.kind !== "nf" && !isCont(x)).forEach(x => dt.appendChild(el("i", "d-" + (isBad(x) ? catOf(x) : x.kind))));
     l.appendChild(dt); b.appendChild(l);
     b.appendChild(el("span", "pill " + (n ? "warn" : "ok"), n ? `${n} à corriger` : "✓ Bien"));
     b.onclick = () => openVerse(i);
@@ -1250,8 +1485,10 @@ const KIND_GROUPS = [
   ["Voyelles (harakât)", z => z.items.some(i => i.kind === "voyelle")],
   ["Lettres qui se ressemblent ou avalées", z => z.items.some(i => i.kind === "lettre" || i.kind === "hamza")],
   ["Tajwid : idghâm, ikhfâ', iqlâb, lâm solaire, chadda", z => z.items.some(i => ["idgham", "ikhfa", "iqlab", "izhar", "lam", "wasl", "chadda"].includes(i.kind))],
+  ["Voyelles brèves traînées", z => z.items.some(i => i.kind === "allonge")],
   ["Arrêts mal placés", z => z.items.some(i => i.kind === "arret" || i.kind === "coupure")]
 ];
+const KIND_FAM = { "Glissements vers un verset qui ressemble": "mem", "Versets sautés": "mem", "Débuts et fins de versets": "mem", "Mots oubliés, ajoutés ou changés": "mem", "Petits mots de liaison (وَ، فَ…)": "pron", "Voyelles (harakât)": "pron", "Lettres qui se ressemblent ou avalées": "pron", "Tajwid : idghâm, ikhfâ', iqlâb, lâm solaire, chadda": "tj", "Voyelles brèves traînées": "tj", "Arrêts mal placés": "waqf", "Durées (madd, ghunna)": "tj" };
 const KIND_TIP = {
   "Glissements vers un verset qui ressemble": "Relis côte à côte les versets qui se ressemblent et note ce qui les distingue.",
   "Débuts et fins de versets": "Travaille les jonctions : la fin d'un verset avec le début du suivant, d'affilée.",
@@ -2132,7 +2369,7 @@ const asrReady = () => AS.state === "ready";
 const awCache = new Map(); // "sourate:verset" -> mots du verset tels que le modèle les connaît
 function asrInit() {
   if (AS.w) return;
-  try { AS.w = new Worker("reco.js?v=18", { type: "module" }); }
+  try { AS.w = new Worker("reco.js?v=19", { type: "module" }); }
   catch (e) { AS.state = "error"; AS.err = "ce navigateur ne permet pas la reconnaissance vocale"; asrUi(); return; }
   AS.state = "loading"; AS.loaded = 0; AS.total = 0; AS.step = ""; asrUi();
   // le son part directement du fil d'analyse vers la reconnaissance, sans passer par l'écran
@@ -2147,7 +2384,7 @@ function asrOff() { if (AS.w) AS.w.terminate(); AS.w = null; AS.state = "off"; w
 function recoHint(s, vi) { if (AS.w) AS.w.postMessage({ t: "hint", s: s || 0, a: (vi || 0) + 1 }); }
 function onReco(m) {
   if (m.t === "progress") { AS.loaded = m.loaded; AS.total = m.total; AS.step = m.step || ""; asrUi(); return; }
-  if (m.t === "ready") { AS.state = "ready"; VX.voice = m.voice || null; asrUi(); vxCard(); if (!$("voix").hidden) renderVoix(); return; }
+  if (m.t === "ready") { AS.state = "ready"; VX.voice = m.voice || null; asrUi(); vxCard(); sendLevel(); for (const k of refX.keys()) sendRef(k); if (!$("voix").hidden) renderVoix(); return; }
   if (m.t && m.t.startsWith("cal")) { vxOnReco(m); return; }
   if (m.t === "error") { asrOff(); AS.state = "error"; AS.err = m.msg; asrUi(); return; }
   if (m.t === "perf") { AS.speed = m.x; asrUi(); return; }
@@ -2200,25 +2437,41 @@ function updateAutoBtn() {
   s.textContent = asrReady() ? "Appuie et récite : Rihal trouve la sourate et le verset." : AS.state === "loading" ? "Préparation de la reconnaissance vocale…" : "Active la reconnaissance automatique pour réciter sans choisir.";
 }
 
-/* ---------- navigation ---------- */
+/* ---------- navigation : 4 onglets (Coran, Mémoriser, Arabe, Réglages) ; la lecture s'ouvre par-dessus ---------- */
+const TABS = { "": "home", "#": "home", "#hifz": "memo", "#objectif": "memo", "#arabe": "arabe", "#reglages": "reglages" };
+const TAB_NAME = { home: "Coran", memo: "Mémoriser", arabe: "Arabe", reglages: "Réglages" };
+let lastTab = "";
+function tabbar(show, tab) { $("tabbar").hidden = !show; document.querySelectorAll("#tabbar .tab").forEach(t => t.classList.toggle("on", t.dataset.tab === tab)); }
 function route() {
   logFree();
-  const m = location.hash.match(/^#s(\d+)$/);
-  $("hifz").hidden = true; $("voix").hidden = true; $("objectif").hidden = true; if (VX.on && location.hash !== "#voix") vxPause();
-  if (m) openSurah(+m[1]);
-  else if (location.hash === "#etalonnage") { pendingH = null; openSurah(1, true); }
+  const h = location.hash, m = h.match(/^#s(\d+)$/);
+  ["home", "memo", "arabe", "reglages", "voix"].forEach(id => { $(id).hidden = true; });
+  if (VX.on && h !== "#voix") vxPause();
+  if (m) { tabbar(false); $("backLbl").textContent = TAB_NAME[TABS[lastTab] || "home"]; openSurah(+m[1]); }
+  else if (h === "#etalonnage") { tabbar(false); $("backLbl").textContent = "Réglages"; lastTab = "#reglages"; pendingH = null; openSurah(1, true); }
   else {
     stopAll(); S = null; H = null; calibMode = false; $("surah").hidden = true; $("dock").hidden = true; closeSheet(); $("hifzBar").hidden = true;
-    if (location.hash === "#hifz") { $("home").hidden = true; $("hifz").hidden = false; renderHifz(); }
-    else if (location.hash === "#objectif") { $("home").hidden = true; $("objectif").hidden = false; objDraft = null; renderObjectif(); }
-    else if (location.hash === "#voix") { $("home").hidden = true; $("voix").hidden = false; renderVoix(); }
-    else { $("home").hidden = false; renderHome(); }
+    if (h === "#voix") { tabbar(false); $("voix").hidden = false; renderVoix(); }
+    else {
+      const tab = TABS[h] || "home";
+      lastTab = h in TABS ? h : "";
+      tabbar(true, tab); $(tab).hidden = false;
+      if (tab === "memo") {
+        const k = h === "#objectif" ? "objectif" : "hifz";
+        document.querySelectorAll("#memoSeg button").forEach(b => b.classList.toggle("on", b.dataset.k === k));
+        $("hifz").hidden = k !== "hifz"; $("objectif").hidden = k !== "objectif";
+        if (k === "hifz") renderHifz(); else { objDraft = null; renderObjectif(); }
+      } else if (tab === "arabe") renderArabe();
+      else if (tab === "reglages") renderReglages();
+      else renderHome();
+    }
     window.scrollTo(0, 0);
   }
 }
+document.querySelectorAll("#memoSeg button").forEach(b => b.addEventListener("click", () => { location.hash = b.dataset.k; }));
 
 $("q").addEventListener("input", renderHome);
-$("back").addEventListener("click", () => { location.hash = ""; });
+$("back").addEventListener("click", () => { location.hash = lastTab || ""; });
 $("calibBtn").addEventListener("click", () => { location.hash = "etalonnage"; });
 $("pages").addEventListener("click", e => {
   const ve = e.target.closest(".ve");
@@ -2244,7 +2497,7 @@ $("tjLegend").addEventListener("click", openTjLegend);
 $("repBtn").addEventListener("click", openRep);
 $("restart").addEventListener("click", () => { if (rec) worker.postMessage({ t: "restart" }); });
 $("recBtn").addEventListener("click", openRecPicker);
-$("recSel").addEventListener("change", e => { saveSettings({ rec: +e.target.value }); });
+$("recSel").addEventListener("change", e => { saveSettings({ rec: +e.target.value }); prep.clear(); });
 $("multi").addEventListener("change", e => { saveSettings({ multi: e.target.checked }); });
 $("sheetClose").addEventListener("click", closeSheet);
 $("sheet").addEventListener("click", e => { if (e.target === $("sheet")) closeSheet(); });
@@ -2290,9 +2543,9 @@ const isMemoZ = z => !!z && (!!z.alt || z.items.some(i => MEMO.has(i.kind)));
 // erreur de mémoire (mot, début, fin, passage, verset) ou seulement de prononciation / tajwid ?
 const isMemo = it => it.kind === "diff" && (!it.asr || isMemoZ(it.asr));
 // verset sans correction du suivi au son (sauté, ou quitté trop tôt) : une fiche à lui, pour y marquer les erreurs
-function stubResult(vi) {
-  if (results[vi]) return results[vi];
-  results[vi] = { items: [], base: [], refBuf: bufs.get(keyOf(vi)) || null, usrBuf: usrBufs[vi] || null, recName: recInfo(settings().rec).short, nRefs: 1, tempo: 1, stub: true };
+function stubResult(vi, heard) {
+  if (results[vi]) { if (heard && results[vi].stub) { results[vi].stub = false; results[vi].asrOnly = true; } return results[vi]; }
+  results[vi] = { items: [], base: [], refBuf: bufs.get(keyOf(vi)) || null, usrBuf: usrBufs[vi] || null, recName: recInfo(settings().rec).short, nRefs: 1, tempo: 1, stub: !heard, asrOnly: !!heard };
   return results[vi];
 }
 function onDiag(m) {
@@ -2312,9 +2565,13 @@ function onDiag(m) {
     if (prev.dur) dur = (dur || []).concat(prev.dur.filter(out));
   }
   words.sort((p, q) => p.w - q.w);
-  asrDiag[vi] = { words, dur };
+  asrDiag[vi] = { words, dur, ref: !!m.ref || !!(prev && prev.ref), tempo: m.tempo || (prev && prev.tempo) || null };
+  keepVoice(vi, m.audio, W);
   // une erreur de mémoire sur un verset que le suivi au son n'a pas corrigé : on lui fait une fiche pour la montrer
-  if (!results[vi] && words.some(isMemoZ) && !calibMode && !(H && !inRange(vi))) stubResult(vi);
+  // (la reconnaissance mène le suivi : ce qu'elle a repéré sur un verset s'affiche même sans le suivi au son ; si elle a
+  // entendu presque tout le verset, il compte comme récité)
+  const heard = m.range ? (W(m.range[1]) - W(m.range[0]) + 1) / Math.max(1, S.v[vi].w.length) >= 0.8 : false;
+  if ((!results[vi] || results[vi].stub) && (words.length || (dur && dur.some(x => x.verdict !== "ok" && x.sure)) || (heard && rec)) && !calibMode && !(H && !inRange(vi))) { stubResult(vi, heard && !!rec); updateProg(); }
   if (results[vi]) { mergeAsr(vi); markVerse(vi); noteVerse(vi); }
 }
 // glissement : il récitait un verset et a continué avec la suite d'un verset qui lui ressemble
@@ -2366,7 +2623,7 @@ function mergeAsr(vi) {
         used.add(a);
         let kind = "ok";
         if (a.verdict !== "ok") kind = a.verdict === it.kind || a.sure ? a.verdict : "ok";
-        Object.assign(it, { kind, got: a.got, exp: it.type === "arid" ? Math.max(2, Math.min(6, Math.round(a.got / 2) * 2)) : a.exp, voice: true });
+        Object.assign(it, { kind, got: a.got, exp: it.type === "arid" ? Math.max(2, Math.min(6, Math.round(a.got / 2) * 2)) : a.exp, voice: true, ...(a.refGot != null ? { refGot: a.refGot } : {}) });
         if (it.type === "arid" && kind === "court") it.exp = 2;
       });
     }
@@ -2374,7 +2631,7 @@ function mergeAsr(vi) {
     d.dur.forEach((a, k) => {
       if (used.has(a) || a.verdict === "ok" || (!a.sure && a.kind !== "ghunna")) return;
       const type = TYPE_OF(a);
-      items.push({ w: a.w, type, kind: a.verdict, exp: type === "arid" ? 2 : a.exp, got: a.got, mi: 2000 + k, voice: true, syl: null });
+      items.push({ w: a.w, type, kind: a.verdict, exp: type === "arid" ? 2 : a.exp, got: a.got, mi: 2000 + k, voice: true, syl: null, ...(a.refGot != null ? { refGot: a.refGot } : {}) });
     });
     // voyelle courte « tenue » : la mesure sur ta voix n'a rien vu d'anormal → fausse alerte
     items = items.filter(it => it.type !== "extra");
@@ -2397,6 +2654,7 @@ function mergeAsr(vi) {
   res.items = items;
 }
 const VNAME = { "َ": "fatha (a)", "ُ": "damma (ou)", "ِ": "kasra (i)", "": "soukoun (pas de voyelle)" };
+const fmtX = x => String(Math.round(x * 10) / 10).replace(".", ",");
 const syl = (letter, v) => letter + (v || "ْ");
 const whereOf = src => !src ? "" : src.s === (S && S.id) ? `le verset ${src.a}` : `${surName(src.s)}, verset ${src.a}`;
 const fromOf = src => !src ? "" : src.s === (S && S.id) ? `du verset ${src.a}` : `de ${surName(src.s)}, verset ${src.a}`;
@@ -2411,6 +2669,8 @@ function asrHead(z) {
   if (it.kind === "change") return it.start ? "Début du verset changé" : "Mot changé";
   if (it.kind === "lettre" && it.missing) return it.start ? "Petit mot de liaison oublié" : it.nun ? (it.tanwin ? "Tanwin oublié" : "Nûn oublié") : it.throat ? "Lettre de la gorge avalée" : "Lettre oubliée";
   if (it.kind === "voyelle" && it.qalqala) return "Voyelle ajoutée (qalqala)";
+  if (it.kind === "allonge") return "Voyelle brève allongée";
+  if (it.kind === "chadda" && it.short) return "Chadda trop brève";
   if (it.kind === "arret") return ARRET[it.sub] || "Arrêt";
   return { voyelle: "Voyelle changée", lettre: it.twin ? "Lettres qui se ressemblent" : "Lettre changée", ajout: "Mot en trop", hamza: "Hamza pas prononcée", idgham: "Tanwin : idghâm oublié", chadda: "Chadda / liaison", lam: "Lâm solaire prononcé", wasl: "Hamzat al-wasl prononcée", ikhfa: "Ikhfâ' : nûn trop net", iqlab: "Iqlâb oublié", izhar: "Izhâr : nûn à dire net", coupure: "Coupure au milieu d'un mot" }[it.kind] || "Mot à revoir";
 }
@@ -2425,9 +2685,10 @@ function asrLine(z) {
     case "debut-oublie": return `Le verset commence par « ${it0.expected} » : je ne l'ai pas entendu.`;
     case "ordre": return it0.before ? `« ${it0.expected} » a été dit plus tôt, avant « ${it0.before} » : ce n'est pas l'ordre du texte.` : `« ${it0.expected} » n'a pas été dit à sa place : ce n'est pas l'ordre du texte.`;
   }
-  const sp = z.items.find(it => ["change", "ajout", "hamza", "idgham", "chadda", "lam", "wasl", "ikhfa", "iqlab", "izhar", "coupure", "arret"].includes(it.kind) || it.missing || it.twin || it.qalqala);
+  const sp = z.items.find(it => ["change", "ajout", "hamza", "idgham", "chadda", "allonge", "lam", "wasl", "ikhfa", "iqlab", "izhar", "coupure", "arret"].includes(it.kind) || it.missing || it.twin || it.qalqala);
   if (sp && sp.kind === "change") return sp.word ? `Tu as dit « ${sp.word} » au lieu de « ${z.text} ».` : sp.start ? `Au début du verset, tu as dit « ${sp.heard} » au lieu de « ${sp.expected} »${sp.src ? ` : c'est le début ${fromOf(sp.src)}` : " : c'est le début d'un verset qui ressemble"}.` : `Dans « ${z.text} », tu as dit « ${sp.heard} » au lieu de « ${sp.expected} ».`;
-  if (sp && sp.kind === "chadda") return `Dans « ${z.text} », la lettre doublée « ${sp.expected} » a été dite simple (« ${sp.heard} ») : la liaison n'est pas faite.`;
+  if (sp && sp.kind === "chadda") return sp.short ? `Dans « ${z.text} », la lettre doublée « ${sp.expected} » passe trop vite : ${recInfo(settings().rec).short} la tient environ ${fmtX(1 / Math.max(0.1, sp.short))} fois plus longtemps (à ton rythme).` : `Dans « ${z.text} », la lettre doublée « ${sp.expected} » a été dite simple (« ${sp.heard} ») : la liaison n'est pas faite.`;
+  if (sp && sp.kind === "allonge") return `Dans « ${z.text} », la voyelle brève de « ${sp.expected} » est traînée${sp.times ? ` (environ ${fmtX(sp.times)} fois plus longue que chez ${recInfo(settings().rec).short}, à ton rythme)` : ""} : elle ne dure qu'un temps.`;
   if (sp && sp.twin) return `Dans « ${z.text} », j'ai entendu « ${sp.heard} » au lieu de « ${sp.expected} » : deux lettres qui se ressemblent.`;
   if (sp && sp.kind === "ajout") return sp.start ? `Avant « ${z.text} », j'ai entendu « ${sp.heard} », qui n'est pas dans le texte (souvent un « وَ » ou un « فَ » en trop).` : `Après « ${z.text} », j'ai entendu « ${sp.heard} », qui n'est pas dans le texte (mot ajouté, ou venu d'un autre passage).`;
   if (sp && sp.kind === "hamza") return `Dans « ${z.text} », la hamza (ء) ne s'entend pas : elle doit être nette, comme un petit coup de glotte.`;
@@ -2462,7 +2723,8 @@ function asrAdvice(z) {
     case "debut-oublie": return "Le premier mot (souvent قُلْ، وَ، فَ، إِنَّ، ثُمَّ) se saute facilement : retiens-le attaché à la fin du verset d'avant.";
     case "ordre": return "Relis ce passage en suivant le texte des yeux : un verset qui ressemble a peut-être les mêmes mots dans un autre ordre. Récite-le trois fois dans le bon ordre.";
   }
-  const sp = z.items.find(it => ["change", "ajout", "hamza", "idgham", "chadda", "lam", "wasl", "ikhfa", "iqlab", "izhar", "coupure", "arret"].includes(it.kind) || it.twin || it.missing || it.qalqala);
+  const sp = z.items.find(it => ["change", "ajout", "hamza", "idgham", "chadda", "allonge", "lam", "wasl", "ikhfa", "iqlab", "izhar", "coupure", "arret"].includes(it.kind) || it.twin || it.missing || it.qalqala);
+  if (sp && sp.kind === "allonge") return "Une voyelle brève (fatha, damma, kasra) se dit d'un seul temps : enchaîne tout de suite sur la lettre suivante, sans traîner. Écoute le récitateur, puis redis le mot en gardant ce rythme léger.";
   if (sp && sp.kind === "change") return sp.start ? "Les débuts de versets qui se ressemblent (mutashâbihât) se mélangent facilement : retiens le premier mot de ce verset avec son sens, et relis les deux versets côte à côte." : "Relis ce mot avec le texte sous les yeux et son sens (bouton « Sens »), puis récite-le trois fois correctement.";
   if (sp && sp.kind === "chadda") return "Une lettre avec chadda se dit deux fois : tiens-la un instant avant la voyelle. Après un tanwin ou un nûn sâkin, ل et ر se doublent (idghâm) ; م et ن se doublent avec 2 temps de ghunna.";
   if (sp && sp.twin) { const c = (sp.expected || "").replace(/[ًٌٍَُِّْ]/g, "")[0]; return (TWIN_TIP[c] ? TWIN_TIP[c] + " " : "") + "Redis la syllabe lentement, puis le mot entier."; }
@@ -2505,36 +2767,36 @@ function morphDiff(a, b) { // a : mot dit, b : mot attendu (chaînes « racine|l
   }
   return out;
 }
-function asrHowTo(z) {
-  const box = el("div", "howto");
-  box.appendChild(el("div", "ht-h", "Comment le dire"));
-  const row = (lab, txt, cls) => { const r = el("div", "ht-row " + cls); r.appendChild(el("span", "ht-lab", lab)); const a = el("bdi", "ht-ar", txt); a.dir = "rtl"; r.appendChild(a); return r; };
+// ce qui a été dit et ce qu'il fallait dire (pour la fiche), et des remarques
+function asrPairs(z) {
+  const pairs = [], notes = [], two = (said, want) => pairs.push([said, want]);
   const it0 = z.items[0] || {};
-  const two = (said, want) => { if (said) box.appendChild(row("Tu as dit", said, "usr k-diff")); if (want) box.appendChild(row("À dire", want, "ref")); };
   if (it0.kind === "glisse") two(it0.said, it0.expected || "(verset suivant)");
   else if (it0.kind === "mutashabih") two(it0.omission ? "—" : it0.src && it0.src.text, it0.expected);
   else if (it0.kind === "fin") two(it0.heard, it0.expected);
   else if (["fin-oubliee", "debut-oublie", "ordre"].includes(it0.kind)) two(null, it0.expected);
-  else if (it0.kind === "verset-saute") return null;
+  else if (it0.kind === "verset-saute") return { pairs, notes };
   else if (z.alt) two(z.alt.text, z.text);
-  else z.items.slice(0, 3).forEach(it => {
+  else z.items.filter(it => !it.weak || z.changed).slice(0, 3).forEach(it => {
     if (it.kind === "voyelle") two(syl(it.letter, it.to), syl(it.letter, it.from));
     else if (it.kind === "lettre") { if (it.missing && it.start) two(null, z.text); else two(it.heard || "—", it.expected); }
-    else if (it.kind === "ajout") box.appendChild(row("En trop", it.heard, "usr k-diff"));
+    else if (it.kind === "ajout") two(it.heard, "—");
     else if (it.kind === "change") two(it.word || it.heard, it.word ? z.text : it.expected);
     else if (it.kind === "chadda") two(it.heard, it.expected);
+    else if (it.kind === "allonge") two(stretch(it.expected, 5), it.expected);
     else if (it.kind === "idgham") two(it.heard + " " + it.expected, it.expected);
-    else if (["lam", "wasl", "ikhfa", "iqlab", "izhar"].includes(it.kind)) two(null, z.text);
+    else if (it.kind === "oubli") two(null, it.expected || z.text);
+    else if (["lam", "wasl", "ikhfa", "iqlab", "izhar", "hamza"].includes(it.kind)) two(null, z.text);
   });
   if (z.alt) {
     const md = morphDiff(z.alt.m, z.alt.m0);
-    if (md.length) box.appendChild(el("p", "bar-note", "Ce que ça change : " + md.join(" ; ") + "."));
-    box.appendChild(el("p", "bar-note", `Mot que tu as dit : ${surName(z.alt.s)}, verset ${z.alt.a}.`));
+    if (md.length) notes.push("Ce que ça change : " + md.join(" ; ") + ".");
+    notes.push(`Le mot que tu as dit est dans ${surName(z.alt.s)}, verset ${z.alt.a}.`);
   }
-  // passage d'un autre verset : on peut aller le voir
   const src = it0.kind === "glisse" ? it0.to : it0.src;
-  if (src && src.s && src.a) box.appendChild(el("p", "bar-note", src.s === S.id ? `Verset qui ressemble : verset ${src.a} de cette sourate (touche son numéro pour le relire).` : `Verset qui ressemble : ${surName(src.s)}, verset ${src.a}.`));
-  return box.childElementCount > 1 ? box : null;
+  if (src && src.s && src.a) notes.push(src.s === S.id ? `Verset qui ressemble : verset ${src.a} de cette sourate (touche son numéro pour le relire).` : `Verset qui ressemble : ${surName(src.s)}, verset ${src.a}.`);
+  if (z.items.some(i => i.ref)) notes.push(`Comparé à ${recInfo(settings().rec).short} : chez lui, cette lettre s'entend nettement ; chez toi, c'est autre chose qu'on entend.`);
+  return { pairs: pairs.filter(([a, b]) => a || b), notes };
 }
 
 /* ---------- apprendre ma voix : la reconnaissance s'adapte à ta voix et à ton micro ---------- */
@@ -2551,7 +2813,7 @@ function vxCard() {
   t.appendChild(el("b", null, "Apprendre ma voix"));
   const v = VX.voice, min = vxMin();
   let sub = "Rihal apprend comment ta voix et ton micro sonnent, pour mieux te reconnaître (≈ 10 min, en plusieurs fois si tu veux).";
-  if (!asrReady()) sub = "Charge d'abord la reconnaissance automatique (ci-dessous), puis reviens ici.";
+  if (!asrReady()) sub = "Active d'abord la reconnaissance automatique (juste au-dessus), puis reviens ici.";
   else if (v && v.date) sub = v.on ? `Reconnaissance adaptée à ta voix · erreurs ${pct(v.base)} → ${pct(v.after)} sur tes versets de contrôle` : `Apprentissage fait, mais il n'aidait pas assez sur tes versets de contrôle : désactivé.`;
   else if (VX.list && VX.list.length) sub = `${min.toFixed(1).replace(".", ",")} min enregistrées sur ${VX_GOAL}.`;
   t.appendChild(el("span", null, sub));
@@ -2581,7 +2843,7 @@ function renderVoix() {
   const v = $("voix"); if (v.hidden) return;
   v.textContent = "";
   const bar = el("header", "bar");
-  const back = el("button", "icon-btn"); back.setAttribute("aria-label", "Accueil"); back.innerHTML = '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M15.4 5.4 14 4l-8 8 8 8 1.4-1.4L8.8 12z"/></svg>'; back.onclick = () => { location.hash = ""; };
+  const back = el("button", "back-btn"); back.setAttribute("aria-label", "Réglages"); back.innerHTML = '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M15.4 5.4 14 4l-8 8 8 8 1.4-1.4L8.8 12z"/></svg><span>Réglages</span>'; back.onclick = () => { location.hash = "reglages"; };
   bar.appendChild(back); const tt = el("div", "bar-title"); tt.appendChild(el("span", "h-title", "Apprendre ma voix")); bar.appendChild(tt); bar.appendChild(el("span"));
   v.appendChild(bar);
   if (!asrReady()) { v.appendChild(el("p", "vx-intro", "La reconnaissance automatique n'est pas encore chargée. Reviens à l'accueil et charge-la d'abord.")); return; }

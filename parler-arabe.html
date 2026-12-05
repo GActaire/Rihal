@@ -3,103 +3,120 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0f6e56">
+<meta name="theme-color" content="#f9f9fb" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
 <link rel="manifest" href="manifest.json">
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <title>Parler arabe – Rihal</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Amiri:wght@400;700&family=Figtree:wght@400;600&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Amiri:wght@400;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
   @font-face{font-family:"Rihal Quran";src:url(fonts/AmiriQuran.woff) format("woff");font-display:swap}
   :root{
-    --bg:#eef3f0; --card:#ffffff; --ink:#15241f; --muted:#5f726b; --line:#d9e3de;
-    --green:#0f6e56; --green2:#17a37f; --me:#dcefe7; --soft:#e6eeea; --field:#ffffff; --warn:#c0392b;
+    --bg:#ffffff; --card:#e9e9eb; --ink:#1c1c1e; --muted:#6e6e73; --faint:#a1a1a6; --line:rgba(60,60,67,.14); --fill:rgba(118,118,128,.12);
+    --green:#0b8a68; --green2:#12b386; --me:#0b8a68; --meInk:#ffffff; --soft:#f2f2f7; --field:#ffffff; --warn:#ff3b30; --ok:#1f8a3c;
+    --bar:rgba(249,249,251,.82);
     --ar:"Amiri","Rihal Quran","Amiri Quran","Scheherazade New",serif;
-    --ui:"Figtree",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    --ui:"Inter",-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,system-ui,sans-serif;
   }
   @media (prefers-color-scheme: dark){:root{
-    --bg:#0d1512; --card:#15201c; --ink:#e4ede9; --muted:#93a8a0; --line:#26362f;
-    --green:#3fc79f; --green2:#5fe0ba; --me:#163a2f; --soft:#1c2a25; --field:#121c18; --warn:#ff8a7a; color-scheme:dark}
-    header{color:#0d1512!important} header a{color:#0d1512!important} #btnSend,.primary,#bar #btnBilan{color:#0d1512!important}}
+    --bg:#000000; --card:#262628; --ink:#f5f5f7; --muted:#98989f; --faint:#636366; --line:rgba(84,84,88,.6); --fill:rgba(118,118,128,.24);
+    --green:#32d4a4; --green2:#5fe3bb; --me:#0f8a68; --soft:#1c1c1e; --field:#1c1c1e; --warn:#ff453a; --ok:#30d158; --bar:rgba(24,24,26,.8); color-scheme:dark}}
   *{box-sizing:border-box}
-  html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font-family:var(--ui)}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font-family:var(--ui);-webkit-font-smoothing:antialiased;-webkit-tap-highlight-color:transparent}
   body{display:flex;flex-direction:column;height:100dvh}
-  header{display:flex;align-items:center;gap:12px;padding:12px 16px;background:var(--green);color:#fff;
-         padding-top:max(12px,env(safe-area-inset-top))}
-  header a{color:#fff;text-decoration:none;font-size:15px;opacity:.9}
-  header h1{flex:1;margin:0;font-size:18px;font-weight:600}
-  header .lvl{font-size:13px;opacity:.85}
-  .icon{background:none;border:0;color:inherit;font-size:22px;cursor:pointer;padding:4px 6px}
-  #chat{flex:1;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:12px}
-  .msg{max-width:min(85%,640px);padding:10px 14px;border-radius:16px;line-height:1.5;word-wrap:break-word}
-  .ai{align-self:flex-start;background:var(--card);border:1px solid var(--line);border-top-left-radius:4px}
-  .me{align-self:flex-end;background:var(--me);border-top-right-radius:4px}
-  .ar{font-family:var(--ar);font-size:27px;line-height:1.9;direction:rtl;text-align:right}
+  header{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:8px;padding:8px 12px;background:var(--bar);-webkit-backdrop-filter:saturate(180%) blur(20px);backdrop-filter:saturate(180%) blur(20px);border-bottom:.5px solid var(--line);padding-top:max(8px,env(safe-area-inset-top))}
+  header a{color:var(--green);text-decoration:none;font-size:17px;display:flex;align-items:center;gap:2px}
+  header a svg{width:24px;height:24px;margin-left:-6px}
+  header .ttl{text-align:center;line-height:1.15}
+  header h1{margin:0;font-size:17px;font-weight:700}
+  header .lvl{font-size:12px;color:var(--muted);font-weight:500}
+  .icon{justify-self:end;background:var(--fill);border:0;color:var(--green);width:34px;height:34px;border-radius:999px;cursor:pointer;display:grid;place-items:center}
+  .icon svg{width:20px;height:20px}
+  #modes{display:flex;gap:6px;padding:8px 12px;overflow-x:auto;scrollbar-width:none;border-bottom:.5px solid var(--line)}
+  #modes::-webkit-scrollbar{display:none}
+  #modes a{flex:none;text-decoration:none;font:600 13.5px var(--ui);color:var(--ink);background:var(--fill);border-radius:999px;padding:6px 12px}
+  #modes a.on{background:var(--green);color:#fff}
+  #chat{flex:1;overflow-y:auto;padding:14px 14px 18px;display:flex;flex-direction:column;gap:8px}
+  .msg{max-width:min(82%,640px);padding:9px 14px;border-radius:20px;line-height:1.45;word-wrap:break-word}
+  .ai{align-self:flex-start;background:var(--card);border-bottom-left-radius:6px}
+  .me{align-self:flex-end;background:var(--me);color:var(--meInk);border-bottom-right-radius:6px}
+  .ar{font-family:var(--ar);font-size:26px;line-height:1.85;direction:rtl;text-align:right}
   .me .ar{font-size:23px}
-  .tools{display:flex;gap:8px;margin-top:4px;justify-content:flex-start}
-  .tools button{border:1px solid var(--line);background:var(--field);border-radius:999px;padding:3px 10px;font-size:13px;color:var(--muted);cursor:pointer}
+  .txt{font-size:16px;line-height:1.55;white-space:pre-wrap}
+  .txt .arb{font-family:var(--ar);font-size:23px;line-height:1.6;unicode-bidi:isolate}
+  .tools{display:flex;gap:6px;margin-top:4px;justify-content:flex-start}
+  .tools button{border:0;background:rgba(255,255,255,.55);border-radius:999px;padding:3px 10px;font:600 12.5px var(--ui);color:var(--green);cursor:pointer}
+  @media (prefers-color-scheme: dark){.tools button{background:rgba(255,255,255,.08)}}
+  .errs{align-self:flex-end;max-width:min(82%,640px);font-size:13px;color:var(--warn);text-align:right;margin-top:-4px}
   .fr{display:none;margin-top:6px;font-size:14px;color:var(--muted);font-style:italic}
   .fr.show{display:block}
   .typing{color:var(--muted);font-size:15px}
   .typing b{display:inline-block;animation:blink 1.2s infinite;font-size:22px;letter-spacing:3px}
   @keyframes blink{50%{opacity:.25}}
-  #bar #btnOral{flex:.8}
-  #bar #btnOral.on{background:var(--warn);border-color:var(--warn);color:#fff}
-  .listen{align-self:center;color:var(--green);font-size:14px}
+  .listen{align-self:center;color:var(--green);font-size:14px;font-weight:500}
   .err{align-self:center;color:var(--warn);font-size:14px;text-align:center;max-width:90%}
-  .hint{align-self:center;color:var(--muted);font-size:13px;text-align:center;max-width:90%}
-  #composer{display:flex;gap:8px;align-items:flex-end;padding:10px 12px;background:var(--card);border-top:1px solid var(--line)}
-  #input{flex:1;resize:none;border:1px solid var(--line);border-radius:14px;padding:8px 12px;font-family:var(--ar);font-size:22px;
-         line-height:1.6;max-height:140px;background:var(--field);color:var(--ink);direction:rtl}
-  #input:focus{outline:2px solid var(--green2);outline-offset:0}
-  .round{width:48px;height:48px;border-radius:50%;border:0;font-size:22px;cursor:pointer;flex:none;display:grid;place-items:center}
-  #btnMic{background:var(--soft);color:var(--green)}
+  .hint{align-self:center;color:var(--muted);font-size:14px;text-align:center;max-width:90%;margin-top:24px;line-height:1.5}
+  .hint b{display:block;color:var(--ink);font-size:20px;margin-bottom:6px}
+  #composer{display:flex;gap:8px;align-items:flex-end;padding:8px 12px;background:var(--bar);-webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px);border-top:.5px solid var(--line)}
+  #input{flex:1;resize:none;border:.5px solid var(--line);border-radius:20px;padding:7px 14px;font-family:var(--ar);font-size:21px;line-height:1.6;max-height:140px;background:var(--field);color:var(--ink);direction:rtl;outline:none}
+  #input.fr{font-family:var(--ui);font-size:16px;direction:ltr;line-height:1.5;padding:9px 14px}
+  #input:focus{border-color:var(--green2)}
+  .round{width:40px;height:40px;border-radius:50%;border:0;cursor:pointer;flex:none;display:grid;place-items:center}
+  .round svg{width:22px;height:22px}
+  #btnMic{background:var(--fill);color:var(--green)}
   #btnMic.on{background:var(--warn);color:#fff;animation:pulse 1.2s infinite}
+  #btnLang{background:var(--fill);color:var(--ink);font:700 13px var(--ui)}
   #btnSend{background:var(--green);color:#fff}
-  #btnSend:disabled{opacity:.4}
+  #btnSend:disabled{opacity:.35}
   @keyframes pulse{50%{transform:scale(1.08)}}
-  #bar{display:flex;gap:8px;padding:0 12px 10px;background:var(--card);padding-bottom:max(10px,env(safe-area-inset-bottom))}
-  #bar button{flex:1;border:1px solid var(--green);background:var(--card);color:var(--green);border-radius:12px;padding:10px;font-size:15px;font-weight:600;cursor:pointer}
+  #bar{display:flex;gap:8px;padding:0 12px 10px;background:var(--bar);padding-bottom:max(10px,env(safe-area-inset-bottom))}
+  #bar button{flex:1;border:0;background:var(--fill);color:var(--green);border-radius:12px;padding:10px;font:600 14.5px var(--ui);cursor:pointer}
+  #bar #btnOral.on{background:rgba(11,138,104,.14);color:var(--green)}
+  #bar #btnOral.on::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:#34c759;margin-right:7px;vertical-align:1px}
   #bar #btnBilan{background:var(--green);color:#fff}
-  dialog{border:0;border-radius:18px;padding:0;width:min(560px,94vw);max-height:90dvh;background:var(--card);color:var(--ink)}
-  dialog::backdrop{background:rgba(0,0,0,.45)}
+  dialog{border:0;border-radius:18px;padding:0;width:min(560px,94vw);max-height:90dvh;background:var(--bg);color:var(--ink)}
+  dialog::backdrop{background:rgba(0,0,0,.35)}
   .dlg{padding:18px 20px;display:flex;flex-direction:column;gap:12px;overflow-y:auto;max-height:90dvh}
-  .dlg h2{margin:0;font-size:19px}
+  .dlg h2{margin:0;font-size:20px}
   .dlg label{font-size:14px;font-weight:600;display:flex;flex-direction:column;gap:5px}
-  .dlg input[type=text],.dlg input[type=password],.dlg select,.dlg textarea{font:inherit;font-weight:400;font-size:15px;padding:9px 10px;border:1px solid var(--line);border-radius:10px;background:var(--field);color:var(--ink)}
+  .dlg input[type=text],.dlg input[type=password],.dlg select,.dlg textarea{font:inherit;font-weight:400;font-size:15px;padding:10px 12px;border:0;border-radius:10px;background:var(--fill);color:var(--ink)}
   .dlg .row{flex-direction:row;align-items:center;gap:10px;font-weight:400}
+  .dlg .two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
   .dlg small,.dlg p{font-size:13px;color:var(--muted);margin:0;font-weight:400;line-height:1.45}
   .dlg ol{margin:0;padding-left:20px;font-size:14px;line-height:1.6}
-  .dlg a{color:var(--green2)}
+  .dlg a{color:var(--green)}
   .btns{display:flex;gap:8px;justify-content:flex-end;margin-top:4px}
-  .btns button{border:0;border-radius:10px;padding:10px 16px;font-size:15px;font-weight:600;cursor:pointer}
+  .btns button{border:0;border-radius:12px;padding:10px 16px;font-size:15px;font-weight:600;cursor:pointer}
   .primary{background:var(--green);color:#fff}
-  .ghost{background:var(--soft);color:var(--ink)}
+  .ghost{background:var(--fill);color:var(--ink)}
   #bilanBody{font-size:15.5px;line-height:1.6;white-space:pre-wrap}
   #bilanBody .arb{font-family:var(--ar);font-size:21px;unicode-bidi:isolate}
-  #toast{position:fixed;left:50%;bottom:140px;transform:translateX(-50%);background:#222;color:#fff;padding:8px 14px;border-radius:10px;font-size:14px;opacity:0;transition:.25s;pointer-events:none;max-width:90vw;text-align:center}
-  #toast.show{opacity:.92}
+  #toast{position:fixed;left:50%;bottom:140px;transform:translateX(-50%);background:rgba(30,30,32,.92);color:#fff;padding:9px 14px;border-radius:12px;font-size:14px;opacity:0;transition:.25s;pointer-events:none;max-width:90vw;text-align:center}
+  #toast.show{opacity:1}
 </style>
 </head>
 <body>
 
 <header>
-  <a href="./">← Rihal</a>
-  <h1>Parler arabe <span class="lvl" id="lvl"></span></h1>
-  <button class="icon" id="btnSettings" aria-label="Réglages">⚙︎</button>
+  <a href="./#arabe"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M15.4 5.4 14 4l-8 8 8 8 1.4-1.4L8.8 12z"/></svg>Arabe</a>
+  <div class="ttl"><h1 id="ttl">Conversation</h1><div class="lvl" id="lvl"></div></div>
+  <button class="icon" id="btnSettings" aria-label="Réglages"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.48.48 0 0 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58ZM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2Z"/></svg></button>
 </header>
+<nav id="modes"><a href="?mode=conv" data-m="conv">Conversation</a><a href="?mode=cours" data-m="cours">Cours</a><a href="?mode=vocab" data-m="vocab">Vocabulaire</a><a href="?mode=exos" data-m="exos">Exercices</a></nav>
 
 <main id="chat"></main>
 
 <div id="composer">
-  <button class="round" id="btnMic" aria-label="Parler">🎤</button>
+  <button class="round" id="btnLang" aria-label="Langue de la dictée">ع</button>
+  <button class="round" id="btnMic" aria-label="Parler"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 14.5a3.5 3.5 0 0 0 3.5-3.5V5.5a3.5 3.5 0 1 0-7 0V11a3.5 3.5 0 0 0 3.5 3.5Zm6-3.5a1 1 0 1 0-2 0 4 4 0 0 1-8 0 1 1 0 1 0-2 0 6 6 0 0 0 5 5.91V19H8.5a1 1 0 1 0 0 2h7a1 1 0 1 0 0-2H13v-2.09A6 6 0 0 0 18 11Z"/></svg></button>
   <textarea id="input" rows="1" placeholder="اُكْتُبْ هُنَا…"></textarea>
-  <button class="round" id="btnSend" aria-label="Envoyer">➤</button>
+  <button class="round" id="btnSend" aria-label="Envoyer"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M4 12 5.4 13.4 11 7.8V20h2V7.8l5.6 5.6L20 12l-8-8-8 8Z"/></svg></button>
 </div>
 <div id="bar">
-  <button id="btnOral">🗣️ Oral</button>
-  <button id="btnBilan">Bilan / corrections</button>
+  <button id="btnOral">Oral</button>
+  <button id="btnBilan">Bilan</button>
   <button id="btnNew">Nouvelle</button>
 </div>
 
@@ -117,16 +134,21 @@
     <label>Clé API Gemini
       <input type="password" id="fKey" autocomplete="off" placeholder="AIza…">
     </label>
-    <label>Médine tome 1 : j'ai vu jusqu'à la leçon
-      <select id="fLesson"></select>
-    </label>
+    <div class="two">
+      <label>Tome (Médine)
+        <select id="fTome"><option value="1">Tome 1</option><option value="2">Tome 2</option><option value="3">Tome 3</option></select>
+      </label>
+      <label>Leçon vue
+        <select id="fLesson"></select>
+      </label>
+    </div>
     <label>Mots / thèmes récents à travailler (optionnel)
       <textarea id="fExtra" rows="2" placeholder="ex : la famille, les couleurs, هذه / تلك…"></textarea>
     </label>
     <label class="row"><input type="checkbox" id="fVoice"> Lire les réponses à voix haute automatiquement</label>
     <label>Vitesse de la voix <input type="range" id="fRate" min="0.5" max="1.2" step="0.05"></label>
-    <p>Bouton <b>🗣️ Oral</b> (en bas) : le tuteur parle, puis le micro s'ouvre tout seul et ta réponse part dès que tu t'arrêtes de parler. Tu peux taper au clavier quand tu veux, ça coupe le micro.</p>
-    <label class="row"><input type="checkbox" id="fAutoSend"> Hors mode oral : envoyer direct après la dictée 🎤</label>
+    <p>Bouton <b>Oral</b> (en bas) : le professeur parle, puis le micro s'ouvre tout seul et ta réponse part dès que tu t'arrêtes de parler. Tu peux taper au clavier quand tu veux, ça coupe le micro. Le bouton <b>ع / Fr</b> choisit la langue de la dictée.</p>
+    <label class="row"><input type="checkbox" id="fAutoSend"> Hors mode oral : envoyer direct après la dictée</label>
     <p id="diag"></p>
     <label>Modèle
       <input type="text" id="fModel" placeholder="auto">
@@ -161,11 +183,22 @@
   const S = Object.assign({
     key: '', lesson: 12, extra: '', model: 'auto',
     autoVoice: true, rate: 0.85, autoSend: false, oral: true,
-    history: [], bilan: '', lastModel: ''
+    history: [], bilan: '', lastModel: '', tome: 1, lessons: null, hist: null, lang: 'ar'
   }, load());
+  // tome et leçon de la méthode de Médine (partagés avec l'onglet « Arabe » de Rihal), une conversation par activité
+  const TOMES = { 1: 23, 2: 31, 3: 34 };
+  if(!S.lessons) S.lessons = { 1: S.lesson || 12, 2: 1, 3: 1 };
+  if(!TOMES[S.tome]) S.tome = 1;
+  if(!S.hist) S.hist = { conv: S.history || [] };
+  const MODES = { conv: 'Conversation', cours: 'Cours', vocab: 'Vocabulaire', exos: 'Exercices' };
+  const MODE = (() => { const m = new URLSearchParams(location.search).get('mode'); return MODES[m] ? m : 'conv'; })();
+  const L = () => Math.max(1, Math.min(TOMES[S.tome], S.lessons[S.tome] || 1));
+  const hist = () => (S.hist[MODE] = S.hist[MODE] || []);
+  const isAr = t => /[\u0600-\u06FF]/.test(t || '');
+  const arOnly = t => ((t || '').match(/[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF][\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF\s،؟!.]*/g) || []).join(' … ');
 
   function load(){ try { return JSON.parse(localStorage.getItem(LS)) || {}; } catch(e){ return {}; } }
-  function save(){ try { localStorage.setItem(LS, JSON.stringify(S)); } catch(e){} }
+  function save(){ try { S.lesson = S.lessons[S.tome]; S.history = undefined; localStorage.setItem(LS, JSON.stringify(S)); } catch(e){} }
 
   const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   function toast(t){ const el=$('toast'); el.textContent=t; el.classList.add('show'); clearTimeout(toast._t); toast._t=setTimeout(()=>el.classList.remove('show'),3500); }
@@ -206,7 +239,7 @@
     if(listening || busy) return;
     if('speechSynthesis' in window) speechSynthesis.cancel();
     rec = new SR();
-    rec.lang = 'ar-SA';
+    rec.lang = S.lang === 'fr' ? 'fr-FR' : 'ar-SA';
     rec.interimResults = true;
     rec.continuous = false;
     const base = $('input').value.trim() ? $('input').value.trim() + ' ' : '';
@@ -232,7 +265,7 @@
   }
   function setListenHint(on){
     const old = document.querySelector('.listen'); if(old) old.remove();
-    if(on){ const d = document.createElement('div'); d.className = 'listen'; d.textContent = '🎙️ Je t\'écoute… (parle en arabe)'; $('chat').appendChild(d); scrollDown(); }
+    if(on){ const d = document.createElement('div'); d.className = 'listen'; d.textContent = S.lang === 'fr' ? 'Je t\'écoute… (en français)' : 'Je t\'écoute… (parle en arabe)'; $('chat').appendChild(d); scrollDown(); }
   }
   $('btnMic').onclick = () => {
     if(listening){ rec.stop(); return; }
@@ -331,28 +364,81 @@
     throw lastErr;
   }
 
+  function level(){
+    const t = S.tome;
+    return t === 1 ? `les leçons 1 à ${L()} du tome 1` : `tout le tome 1${t === 3 ? ', tout le tome 2' : ''} et les leçons 1 à ${L()} du tome ${t}`;
+  }
   function systemPrompt(){
-    return `Tu es un partenaire de conversation en arabe pour Yt, un étudiant francophone qui apprend l'arabe avec la méthode de Médine (Durûs al-lugha al-ʿarabiyya, Dr V. Abdur Rahim), tome 1. Il a étudié les leçons 1 à ${S.lesson} du tome 1.${S.extra.trim() ? ' Thèmes / mots qu\'il veut travailler en ce moment : ' + S.extra.trim() + '.' : ''}
+    const who = `Yt, un étudiant francophone qui apprend l'arabe avec la méthode de Médine (Durûs al-lugha al-ʿarabiyya, Dr V. Abdur Rahim). Il a étudié ${level()}.${S.extra.trim() ? ' Thèmes / mots qu\'il veut travailler en ce moment : ' + S.extra.trim() + '.' : ''}`;
+    const fmt = `FORMAT : un objet JSON {"reponse": "...", "fr": "...", "erreurs": [...]}`;
+    const dict = `- Ses messages viennent souvent d'une dictée vocale : l'absence de harakat et les erreurs évidentes de transcription ne sont pas des fautes.`;
+    if(MODE === 'cours') return `Tu es le professeur d'arabe de ${who}
+
+BUT : lui faire comprendre le point de grammaire principal de la leçon ${L()} du tome ${S.tome}, puis vérifier qu'il l'a compris.
+
+RÈGLES :
+- Explique en français simple et chaleureux (tutoiement), en quelques phrases courtes. Ne recopie pas le livre : utilise tes propres exemples.
+- Chaque exemple arabe est entièrement vocalisé (harakat), court, avec sa traduction entre parenthèses.
+- Premier message : 1) la règle en 2 ou 3 phrases ; 2) trois ou quatre exemples ; 3) UNE petite question pour vérifier (par exemple : transforme, complète ou traduis une phrase).
+- Ensuite : corrige sa réponse (✓ ou ✗, la bonne forme vocalisée, pourquoi en une phrase), puis pose une nouvelle question un peu différente, ou explique un point lié de la même leçon s'il le demande.
+- Reste dans le vocabulaire et la grammaire de ${level()}.
+${dict}
+
+${fmt}
+- "reponse" : ton message (français + exemples arabes vocalisés ; **gras** permis, pas de titres).
+- "fr" : chaîne vide.
+- "erreurs" : les erreurs de SON DERNIER message (court : « ce qu'il a dit » → « forme correcte » + la règle). Liste vide sinon.`;
+    if(MODE === 'vocab') return `Tu es le professeur d'arabe de ${who}
+
+BUT : lui faire retenir le vocabulaire de ses leçons (surtout la leçon ${L()} du tome ${S.tome} et les précédentes).
+
+RÈGLES :
+- UNE question à la fois, très courte. Varie : un mot français → il le dit en arabe ; un mot arabe vocalisé → il donne le sens ; le pluriel ou le féminin d'un mot ; une mini-phrase à traduire.
+- Après chaque réponse : ✓ ou ✗, la bonne réponse arabe vocalisée (avec le sens), parfois une astuce pour retenir, puis la question suivante. Tiens le score (ex. « 4/5 »).
+- Les mots arabes sont toujours entièrement vocalisés. Explications en français, très courtes.
+- Reste dans le vocabulaire de ${level()}.
+${dict}
+
+${fmt}
+- "reponse" : ton message (français + arabe vocalisé ; **gras** permis, pas de titres).
+- "fr" : chaîne vide.
+- "erreurs" : ses erreurs dans son DERNIER message (« ce qu'il a dit » → « bonne réponse »). Liste vide sinon.`;
+    if(MODE === 'exos') return `Tu es le professeur d'arabe de ${who}
+
+BUT : des exercices courts, du même genre que ceux de la leçon ${L()} du tome ${S.tome} (et des précédentes) : mettre au féminin, au pluriel ou au duel, compléter avec le bon mot, mettre le bon cas (i'râb), accorder l'adjectif, conjuguer, transformer une phrase, traduire une petite phrase.
+
+RÈGLES :
+- UN exercice à la fois : la consigne en français (une phrase), puis la phrase arabe entièrement vocalisée.
+- Après sa réponse : ✓ ou ✗, la bonne forme vocalisée, la règle en une phrase, puis l'exercice suivant (varie le type). Tiens le score.
+- Ne recopie pas les exercices du livre : invente-en de semblables. Reste dans le vocabulaire et la grammaire de ${level()}.
+${dict}
+
+${fmt}
+- "reponse" : ton message (français + arabe vocalisé ; **gras** permis, pas de titres).
+- "fr" : chaîne vide.
+- "erreurs" : ses erreurs dans son DERNIER message (« ce qu'il a dit » → « forme correcte » + la règle). Liste vide sinon.`;
+    return `Tu es un partenaire de conversation en arabe pour ${who}
 
 BUT : une conversation spontanée et naturelle, comme entre deux amis, pour qu'il s'entraîne à parler. Il peut répondre à l'oral (dictée vocale) ou à l'écrit.
 
 RÈGLES :
 - Tu parles UNIQUEMENT en arabe standard (fusha), entièrement vocalisé : harakat sur chaque mot.
-- Utilise seulement le vocabulaire et la grammaire vus dans le tome 1 jusqu'à la leçon ${S.lesson}. Si un mot plus avancé est vraiment nécessaire, garde-le très simple.
+- Utilise seulement le vocabulaire et la grammaire de ${level()}. Si un mot plus avancé est vraiment nécessaire, garde-le très simple.
 - Réponses très courtes : 1 à 3 phrases simples. Réagis à ce qu'il dit (montre de l'intérêt, rebondis, donne un petit détail sur toi), puis relance avec UNE question simple. Varie les sujets du quotidien (la fac, la famille, la maison, la mosquée, les amis, les objets, les lieux…), dans l'esprit des dialogues du livre.
 - Ne le corrige PAS pendant la conversation et ne fais aucune remarque en français. Si une erreur empêche de comprendre, reprends simplement sa phrase de façon correcte au début de ta réponse (naturellement, comme dans une vraie discussion) puis continue.
 - S'il te pose une question (en arabe ou en français), réponds-y en arabe simple. S'il demande le sens d'un mot, explique-le en arabe très simple (la traduction ira dans "fr").
-- Ses messages viennent souvent d'une dictée vocale : l'absence de harakat et les erreurs évidentes de transcription ne sont pas des fautes.
+${dict}
 
-FORMAT : un objet JSON {"reponse": "...", "fr": "...", "erreurs": [...]}
+${fmt}
 - "reponse" : ta réponse en arabe vocalisé (jamais vide).
 - "fr" : la traduction française de ta réponse.
 - "erreurs" : les erreurs de SON DERNIER message uniquement (en français, court : « ce qu'il a dit » → « forme correcte » + la règle en quelques mots). Liste vide s'il n'y a pas d'erreur ou si c'est le début.`;
   }
 
+  const START = { conv: '(Début de la conversation : salue-moi chaleureusement et lance la discussion avec une première question simple.)', cours: '(Commence la leçon.)', vocab: "(Commence l'entraînement : première question.)", exos: '(Commence : premier exercice.)' };
   function buildContents(){
-    const c = [{ role: 'user', parts: [{ text: '(Début de la conversation : salue-moi chaleureusement et lance la discussion avec une première question simple.)' }] }];
-    for(const h of S.history){
+    const c = [{ role: 'user', parts: [{ text: START[MODE] }] }];
+    for(const h of hist()){
       if(h.role === 'ai') c.push({ role: 'model', parts: [{ text: JSON.stringify({ reponse: h.text, fr: h.fr, erreurs: [] }) }] });
       else c.push({ role: 'user', parts: [{ text: h.text }] });
     }
@@ -405,10 +491,10 @@ FORMAT : un objet JSON {"reponse": "...", "fr": "...", "erreurs": [...]}
         contents: buildContents(),
         generationConfig: { temperature: 0.9, responseMimeType: 'application/json', responseSchema: schema }
       }, parseReply);
-      const lastMe = [...S.history].reverse().find(x => x.role === 'me');
+      const lastMe = [...hist()].reverse().find(x => x.role === 'me');
       if(lastMe) lastMe.errs = (obj.erreurs || []).filter(Boolean);
       h = { role: 'ai', text: obj.reponse, fr: obj.fr };
-      S.history.push(h); save();
+      hist().push(h); save();
       render();
     } catch(e){
       typing.remove();
@@ -418,8 +504,9 @@ FORMAT : un objet JSON {"reponse": "...", "fr": "...", "erreurs": [...]}
       busy = false; $('btnSend').disabled = false;
     }
     if(h){
-      if(S.oral) speak(h.text, () => startListening(true));
-      else if(S.autoVoice) speak(h.text);
+      const say = MODE === 'conv' ? h.text : arOnly(h.text);
+      if(S.oral) { if(say) speak(say, () => startListening(true)); else startListening(true); }
+      else if(S.autoVoice && say) speak(say);
     }
   }
 
@@ -428,7 +515,7 @@ FORMAT : un objet JSON {"reponse": "...", "fr": "...", "erreurs": [...]}
     if(!t || busy) return;
     if(!S.key){ openSettings(); return; }
     stopListening();
-    S.history.push({ role: 'me', text: t }); save();
+    hist().push({ role: 'me', text: t }); save();
     $('input').value = ''; autosize();
     render();
     await aiTurn();
@@ -436,14 +523,15 @@ FORMAT : un objet JSON {"reponse": "...", "fr": "...", "erreurs": [...]}
 
   async function bilan(){
     if(!S.key){ openSettings(); return; }
-    const mine = S.history.filter(h => h.role === 'me');
-    if(!mine.length){ toast("Discute un peu d'abord 😉"); return; }
+    const mine = hist().filter(h => h.role === 'me');
+    if(!mine.length){ toast(MODE === 'conv' ? "Discute un peu d'abord 😉" : "Réponds à quelques questions d'abord 😉"); return; }
     stopListening(); if('speechSynthesis' in window) speechSynthesis.cancel();
     $('bilanBody').innerHTML = '<span class="typing">Je prépare ton bilan <b>•••</b></span>';
     $('bilanDlg').showModal();
-    const transcript = S.history.map(h => (h.role === 'me' ? 'MOI : ' : 'TOI : ') + h.text).join('\n');
+    const transcript = hist().map(h => (h.role === 'me' ? 'MOI : ' : 'TOI : ') + h.text).join('\n');
     const notes = mine.flatMap(h => h.errs || []);
-    const prompt = `Voici notre conversation en arabe. Je suis l'apprenant (méthode de Médine, tome 1, leçons 1 à ${S.lesson}).
+    const what = { conv: 'notre conversation en arabe', cours: 'notre cours (leçon ' + L() + ' du tome ' + S.tome + ')', vocab: 'mon entraînement au vocabulaire', exos: 'ma séance d\'exercices' }[MODE];
+    const prompt = `Voici ${what}. Je suis l'apprenant (méthode de Médine : ${level()}).
 
 ${transcript}
 
@@ -452,7 +540,7 @@ ${notes.length ? 'Notes prises pendant la conversation sur mes erreurs :\n- ' + 
 2) Ce que j'ai bien fait (1 ou 2 points).
 3) 3 à 5 mots ou tournures de la conversation à retenir (arabe vocalisé = français).
 4) Un conseil concret pour la prochaine fois.
-Mes messages viennent souvent d'une dictée vocale : ne compte pas l'absence de harakat ni les erreurs évidentes de transcription. Reste dans le programme du tome 1. Pas de titres markdown : juste des numéros, des tirets et **gras** si besoin.`;
+Mes messages viennent souvent d'une dictée vocale : ne compte pas l'absence de harakat ni les erreurs évidentes de transcription. Reste dans le programme de ${level()}. ${MODE === 'conv' ? '' : 'Donne aussi mon score. '}Pas de titres markdown : juste des numéros, des tirets et **gras** si besoin.`;
     try {
       const out = await generate({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: { temperature: 0.4 } });
       S.bilan = out; save();
@@ -468,32 +556,45 @@ Mes messages viennent souvent d'une dictée vocale : ne compte pas l'absence de 
   }
 
   /* ---------- Affichage ---------- */
+  const INTRO = { conv: ['Conversation', 'Le professeur te parle en arabe, à ton niveau. Réponds à l\'oral ou à l\'écrit : les corrections arrivent dans le bilan.'], cours: ['Cours de la leçon ' , 'La règle de ta leçon expliquée simplement, avec des exemples, puis une question pour vérifier.'], vocab: ['Vocabulaire', 'Une question à la fois sur les mots de tes leçons. Corrigé tout de suite.'], exos: ['Exercices', 'Transforme, complète, traduis : chaque réponse est corrigée, avec la règle.'] };
   function render(){
     const chat = $('chat'); chat.innerHTML = '';
-    if(!S.history.length && !busy){
+    if(!hist().length && !busy){
       const d = document.createElement('div'); d.className = 'hint';
+      const [t, sub] = INTRO[MODE];
+      d.innerHTML = '<b>' + esc(MODE === 'cours' ? t + L() : t) + '</b>' + esc(sub) + '<br>';
       if(S.key){
-        d.innerHTML = 'Prêt ? <button class="primary" style="border:0;border-radius:10px;padding:8px 14px;margin-inline-start:6px;font-weight:600">Commencer</button>';
-        d.querySelector('button').onclick = aiTurn;
-      } else d.textContent = 'Ouvre les réglages ⚙︎ pour ajouter ta clé Gemini gratuite.';
+        const b = document.createElement('button'); b.className = 'primary'; b.style.cssText = 'border:0;border-radius:12px;padding:10px 18px;margin-top:14px;font-weight:600;font-size:15px'; b.textContent = 'Commencer';
+        b.onclick = aiTurn; d.appendChild(b);
+      } else d.appendChild(document.createTextNode('Ouvre les réglages (roue en haut) pour ajouter ta clé Gemini gratuite.'));
       chat.appendChild(d);
     }
-    S.history.forEach(h => {
+    hist().forEach(h => {
       const d = document.createElement('div');
       d.className = 'msg ' + (h.role === 'ai' ? 'ai' : 'me');
-      d.innerHTML = `<div class="ar" dir="rtl">${esc(h.text)}</div>`;
+      if(h.role === 'ai' && MODE !== 'conv') d.innerHTML = `<div class="txt">${formatBilan(h.text)}</div>`;
+      else if(isAr(h.text)) d.innerHTML = `<div class="ar" dir="rtl">${esc(h.text)}</div>`;
+      else d.innerHTML = `<div class="txt">${esc(h.text)}</div>`;
       if(h.role === 'ai'){
         const tools = document.createElement('div'); tools.className = 'tools';
-        const bSpeak = document.createElement('button'); bSpeak.textContent = '🔊 Écouter'; bSpeak.onclick = () => speak(h.text);
-        const fr = document.createElement('div'); fr.className = 'fr'; fr.textContent = h.fr || '(pas de traduction)';
-        const bFr = document.createElement('button'); bFr.textContent = 'FR'; bFr.onclick = () => fr.classList.toggle('show');
-        tools.append(bSpeak, bFr); d.append(tools, fr);
+        const say = MODE === 'conv' ? h.text : arOnly(h.text);
+        if(say){ const bSpeak = document.createElement('button'); bSpeak.textContent = '▶ Écouter'; bSpeak.onclick = () => speak(say); tools.append(bSpeak); }
+        if(MODE === 'conv'){
+          const fr = document.createElement('div'); fr.className = 'fr'; fr.textContent = h.fr || '(pas de traduction)';
+          const bFr = document.createElement('button'); bFr.textContent = 'Traduction'; bFr.onclick = () => fr.classList.toggle('show');
+          tools.append(bFr); d.append(tools, fr);
+        } else if(tools.children.length) d.append(tools);
       }
       chat.appendChild(d);
     });
-    $('lvl').textContent = '· Médine T1 L' + S.lesson;
+    $('ttl').textContent = MODE === 'cours' ? 'Cours · leçon ' + L() : MODES[MODE];
+    $('lvl').textContent = 'Médine · tome ' + S.tome + ' · leçon ' + L();
+    document.querySelectorAll('#modes a').forEach(a => a.classList.toggle('on', a.dataset.m === MODE));
     $('btnOral').classList.toggle('on', !!S.oral);
-    $('btnOral').textContent = S.oral ? '🗣️ Oral : ON' : '🗣️ Oral : OFF';
+    $('btnOral').textContent = S.oral ? 'Oral : activé' : 'Oral : coupé';
+    $('btnLang').textContent = S.lang === 'fr' ? 'Fr' : 'ع';
+    $('input').classList.toggle('fr', S.lang === 'fr');
+    $('input').placeholder = S.lang === 'fr' ? 'Écris ici…' : 'اُكْتُبْ هُنَا…';
     scrollDown();
   }
   function showError(msg){
@@ -506,9 +607,10 @@ Mes messages viennent souvent d'une dictée vocale : ne compte pas l'absence de 
   function autosize(){ const i = $('input'); i.style.height = 'auto'; i.style.height = Math.min(i.scrollHeight, 140) + 'px'; }
 
   /* ---------- Réglages ---------- */
-  for(let i = 1; i <= 23; i++){ const o = document.createElement('option'); o.value = i; o.textContent = 'Leçon ' + i; $('fLesson').appendChild(o); }
+  function lessonOptions(t, v){ const f = $('fLesson'); f.innerHTML = ''; for(let i = 1; i <= TOMES[t]; i++){ const o = document.createElement('option'); o.value = i; o.textContent = 'Leçon ' + i; f.appendChild(o); } f.value = Math.min(v, TOMES[t]); }
+  $('fTome').onchange = () => lessonOptions(+$('fTome').value, S.lessons[+$('fTome').value] || 1);
   function openSettings(){
-    $('fKey').value = S.key; $('fLesson').value = S.lesson; $('fExtra').value = S.extra;
+    $('fKey').value = S.key; $('fTome').value = S.tome; lessonOptions(S.tome, L()); $('fExtra').value = S.extra;
     $('fVoice').checked = S.autoVoice; $('fRate').value = S.rate; $('fAutoSend').checked = S.autoSend;
     $('fModel').value = S.model || 'auto';
     $('keyHelp').style.display = S.key ? 'none' : 'block';
@@ -520,30 +622,31 @@ Mes messages viennent souvent d'une dictée vocale : ne compte pas l'absence de 
   $('sSave').onclick = () => {
     const newKey = $('fKey').value.replace(/\s+/g, '');
     if(newKey !== S.key) modelList = null;
-    S.key = newKey; S.lesson = +$('fLesson').value; S.extra = $('fExtra').value;
+    S.key = newKey; S.tome = +$('fTome').value; S.lessons[S.tome] = +$('fLesson').value; S.extra = $('fExtra').value;
     S.autoVoice = $('fVoice').checked; S.rate = +$('fRate').value; S.autoSend = $('fAutoSend').checked;
     const m = $('fModel').value.trim(); S.model = m || 'auto'; modelList = null;
     save(); $('settings').close(); render();
-    if(S.key && !S.history.length) aiTurn();
+    if(S.key && !hist().length) aiTurn();
   };
 
   $('btnOral').onclick = () => {
     S.oral = !S.oral; save(); render();
     if(!S.oral) stopListening();
     else if(!busy){
-      const last = S.history[S.history.length - 1];
+      const last = hist()[hist().length - 1];
       if(last && last.role === 'ai') startListening(true);
     }
   };
   $('btnBilan').onclick = bilan;
   $('bClose').onclick = () => $('bilanDlg').close();
   $('btnNew').onclick = () => {
-    if(S.history.some(h => h.role === 'me') && !confirm('Nouvelle conversation ? (fais le bilan avant si tu veux tes corrections)')) return;
+    if(hist().some(h => h.role === 'me') && !confirm('Tout recommencer ? (fais le bilan avant si tu veux tes corrections)')) return;
     stopListening(); if('speechSynthesis' in window) speechSynthesis.cancel();
-    S.history = []; S.bilan = ''; save(); render();
+    S.hist[MODE] = []; S.bilan = ''; save(); render();
     if(S.key) aiTurn();
   };
   $('btnSend').onclick = send;
+  $('btnLang').onclick = () => { S.lang = S.lang === 'fr' ? 'ar' : 'fr'; save(); render(); toast(S.lang === 'fr' ? 'Dictée en français' : 'Dictée en arabe'); };
   $('input').addEventListener('input', autosize);
   $('input').addEventListener('keydown', e => { if(e.key === 'Enter' && !e.shiftKey){ e.preventDefault(); send(); } });
 

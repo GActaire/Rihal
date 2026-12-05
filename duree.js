@@ -6,7 +6,7 @@
 // l'applique : madd naturel 2, madd joint et séparé 4, madd obligatoire 6, fin de verset 2/4/6, ghunna 2.
 // On ne signale un écart que s'il est net ET que l'alignement autour est sûr : dans le doute, on ne dit rien.
 import { TOKENS, BLANK_ID } from "./tilawa/recitation/tokens.js";
-import { GMAP, NG } from "./voix.js?v=18";
+import { GMAP, NG } from "./voix.js?v=19";
 
 const NV = TOKENS.length;
 const VOW = "َُِ";
@@ -113,13 +113,18 @@ export class Median {
   get count() { return this.v.length; }
   get value() { if (!this.v.length) return null; const s = this.v.slice().sort((a, b) => a - b), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; }
 }
-export const newRate = () => ({ short: new Median(80), tabii: new Median(40) });
+export const newRate = () => ({ short: new Median(80), tabii: new Median(40), tempo: new Median(60) });
 
 const ANCHOR = Math.log(0.25); // le modèle doit avoir bien entendu la lettre (au moins 25 %) pour qu'on se fie à sa position
 // Mesure des durées d'un verset. units = verseUnits(mots phonétiques) ; rate = moyennes de la séance (mises à jour ici).
 // Renvoie [{ k (unité), w (mot), kind: "madd"|"ghunna", exp, got, verdict: "ok"|"court"|"long", sure, end (fin de verset) }]
 // energy (facultatif) : niveau du son en dB pour chaque trame du modèle (40 ms), pour repérer les vrais silences.
-export function measure(lp, T, units, rate, energy, al) {
+// ref (facultatif) : signature du récitateur de référence pour ce verset (refStats) : chaque durée est aussi comparée à la
+// sienne, ramenée à ton rythme (ratio = toi / lui). On ajoute alors deux mesures qu'on ne peut juger qu'avec lui :
+// chadda trop brève (lettre doublée) et voyelle courte allongée.
+// level : exigence (1 normal, 2 exigeant, 3 très exigeant) : les seuils se resserrent un peu.
+export function measure(lp, T, units, rate, energy, al, ref, level = 1) {
+  const K = level >= 3 ? 1.15 : level >= 2 ? 1.07 : 1; // « trop court » si en dessous de seuil × K, « trop long » au-dessus de seuil ÷ K
   const ids = units.ids, N = ids.length;
   if (N < 3 || T < 10) return { items: [], unit: null };
   const { on, end, conf } = al || forceAlign(lp, T, ids);
@@ -151,6 +156,23 @@ export function measure(lp, T, units, rate, energy, al) {
   let c = 0.3 * H1, v = 0.7 * H1;
   const H2 = rate.tabii.count >= 4 ? rate.tabii.value : null;
   if (H2 && H2 >= 1.6 * H1 && H2 <= 3.2 * H1) { v = Math.max(0.55 * H1, Math.min(1.1 * H1, (H2 - c) / 2)); }
+  // ton rythme par rapport au récitateur : médiane des syllabes courtes (toi / lui), sur ce verset
+  const R = ref && ref.ok && ref.n === N ? ref : null;
+  let RT = null;
+  if (R) {
+    const rs = [];
+    for (let k = 0; k + 1 < N; k++) {
+      if (!isShort(tok(k)) || durOf(tok(k + 1)) || !ok(k) || !ok(k + 1) || R.on[k] < 0 || R.on[k + 1] < 0) continue;
+      const u = on[k + 1] - on[k], r = R.on[k + 1] - R.on[k];
+      if (u >= 1 && r >= 1 && u <= 20 && r <= 20) rs.push(u / r);
+    }
+    // (verset court : ton rythme habituel par rapport à lui, appris sur les versets d'avant)
+    if (rate.tempo) rs.forEach(x => rate.tempo.push(x));
+    if (rs.length >= 5) { rs.sort((a, b) => a - b); RT = rs[rs.length >> 1]; }
+    else if (rate.tempo && rate.tempo.count >= 6) RT = rate.tempo.value;
+    if (RT != null) RT = Math.min(3, Math.max(0.33, RT));
+  }
+  const refSpan = (k0, j) => R && RT && R.on[k0] >= 0 && R.on[j] >= 0 && R.on[j] > R.on[k0] ? R.on[j] - R.on[k0] : null;
   const items = [];
   for (let k = 1; k < N; k++) {
     const d = durOf(tok(k)); if (!d) continue;
@@ -172,22 +194,54 @@ export function measure(lp, T, units, rate, energy, al) {
       // tanwin ou nûn fondu dans م / ن (idghâm avec ghunna), ikhfâ', iqlâb : le son nasal doit durer ~2 temps.
       // S'il manque (tanwin « avalé », ou prononcé comme une lettre normale), la syllabe retombe à 1 temps.
       const want = VOW.includes(tok(k)[tok(k).length - 1]) ? 3 : 2;
-      if (got < 0.65 * want && anchors && !pause) { verdict = "court"; sure = got < 0.5 * want; }
+      if (got < 0.65 * K * want && anchors && !pause) { verdict = "court"; sure = got < 0.5 * K * want; }
     } else if (endOfVerse) {
       // fin de verset (madd ʿāriḍ) : 2, 4 ou 6 temps sont permis ; on ne signale qu'une voyelle retombée en brève
-      if (got < 1.2 && anchors) { verdict = "court"; sure = got < 0.9; }
+      if (got < 1.2 * K && anchors) { verdict = "court"; sure = got < 0.9 * K; }
     } else if (exp <= 2) {
-      if (got < 1.25 && anchors) { verdict = "court"; sure = got < 1.0; }
-      else if (got > 3.7 && !pause && anchors) { verdict = "long"; sure = got > 4.5; }
+      if (got < 1.25 * K && anchors) { verdict = "court"; sure = got < 1.0 * K; }
+      else if (got > 3.7 / K && !pause && anchors) { verdict = "long"; sure = got > 4.5 / K; }
     } else if (exp <= 5) {
-      if (got < 2.6 && anchors) { verdict = "court"; sure = got < 2.1; }
-      else if (got > 7.5 && !pause && anchors) { verdict = "long"; sure = got > 9; }
+      if (got < 2.6 * K && anchors) { verdict = "court"; sure = got < 2.1 * K; }
+      else if (got > 7.5 / K && !pause && anchors) { verdict = "long"; sure = got > 9 / K; }
     } else {
-      if (got < 4.0 && anchors) { verdict = "court"; sure = got < 3.2; }
+      if (got < 4.0 * K && anchors) { verdict = "court"; sure = got < 3.2 * K; }
     }
-    items.push({ k, w: units.word[k], kind, exp, got: Math.round(got * 2) / 2, raw: +got.toFixed(2), verdict, sure, end: endOfVerse, pause, anchors, tok: tok(k), prev: tok(k - 1) });
+    // comparaison au récitateur (même madd, à ton rythme) : elle confirme, corrige ou ajoute un verdict
+    let ratio = null, refGot = null;
+    const rS = refSpan(k - 1, j);
+    if (rS) {
+      ratio = span / (RT * rS);
+      refGot = Math.max(0, (RT * rS - c) / v - (kind === "ghunna" && isShort(tok(k - 1)) ? 1 : 0));
+      if (anchors && !endOfVerse) {
+        const rv = kind === "ghunna" ? (ratio < 0.55 * K && !pause ? "court" : "ok")
+          : exp <= 2 ? (ratio < 0.6 * K ? "court" : ratio > 1.9 / K && !pause ? "long" : "ok")
+          : (ratio < 0.65 * K ? "court" : ratio > 1.75 / K && !pause ? "long" : "ok");
+        const strong = ratio < 0.5 * K || (ratio > 2.2 / K && !pause);
+        if (rv === verdict) { if (rv !== "ok") sure = true; }
+        else if (rv !== "ok" && strong) { verdict = rv; sure = true; }
+        // la mesure seule hésitait, ou tu fais pareil que lui (à ton rythme) : c'est juste — le récitateur fait foi
+        else if (verdict !== "ok" && (!sure || (ratio >= 0.8 && ratio <= 1.25))) { verdict = "ok"; sure = false; }
+      }
+    }
+    items.push({ k, w: units.word[k], kind, exp, got: Math.round(got * 2) / 2, raw: +got.toFixed(2), verdict, sure, end: endOfVerse, pause, anchors, tok: tok(k), prev: tok(k - 1), ...(ratio != null ? { ratio: +ratio.toFixed(2), refGot: Math.round(refGot * 2) / 2 } : {}) });
   }
-  return { items, unit: { H1, v: +v.toFixed(2), c: +c.toFixed(2), short: shorts.length } };
+  // avec le récitateur seulement : chadda trop brève, voyelle courte allongée (« lakum » dit « lakoum »)
+  if (RT) for (let k = 1; k < N - 2; k++) {
+    const t = tok(k), b = stem(t), j = nextOn(k);
+    if (j < 0 || j >= N - 1 || on[k] < 0 || !ok(k - 1) || !ok(j)) continue;
+    const gem = b.length === 2 && b[0] === b[1] && !MADD.has(b[0]) && !NAS.has(b[0]);
+    const shortV = !gem && isShort(t) && !durOf(tok(j)) && isShort(tok(j)) || false;
+    if (!gem && !shortV) continue;
+    const sr = silentRun(on[k - 1] - 5, on[j] - 4), pause = sr != null ? sr >= 5 : on[j] - end[k] > 8;
+    if (pause) continue;
+    const u = gem ? on[j] - on[k - 1] : on[j] - on[k], rS = gem ? refSpan(k - 1, j) : refSpan(k, j);
+    if (!rS || u < 1) continue;
+    const ratio = u / (RT * rS);
+    if (gem && ratio < 0.55 * K) items.push({ k, w: units.word[k], kind: "chadda", exp: null, got: null, verdict: "court", sure: true, ratio: +ratio.toFixed(2), tok: t, prev: tok(k - 1) });
+    else if (shortV && ratio > 2.4 / K && (on[j] - on[k]) >= 6) items.push({ k, w: units.word[k], kind: "allonge", exp: 1, got: Math.round(ratio * 2) / 2, verdict: "long", sure: true, ratio: +ratio.toFixed(2), tok: t, prev: tok(k - 1) });
+  }
+  return { items, unit: { H1, v: +v.toFixed(2), c: +c.toFixed(2), short: shorts.length, tempo: RT ? +RT.toFixed(2) : null } };
 }
 
 
@@ -209,6 +263,43 @@ const SUN = new Set("تثدذرزسشصضطظلن");                            
 const QALQ = new Set("قطبجد");
 const TID = new Map(); TOKENS.forEach((t, i) => { if (i !== BLANK_ID) TID.set(t, i); });
 const SURE = Math.log(0.5);
+// comparaison au récitateur : chez lui, la lettre attendue doit l'emporter d'au moins 2,5 (log) sur toute autre ;
+// chez toi, une autre lettre doit l'emporter (avance en log, selon le genre d'écart : les lettres jumelles, que l'on
+// confond souvent, d'au moins 0,45 ; une voyelle, une chadda, un nûn d'au moins 0,6 ; toute autre lettre d'au moins 0,8),
+// et l'écart entre vous deux faire au moins 4
+const REF_SURE = -25, REF_GAP = 4, REF_USER = { twin: 0.45, voyelle: 0.6, chadda: 0.6, nun: 0.6, lettre: 0.8 };
+// avance (log) du meilleur autre son sur la lettre attendue, à l'endroit où l'alignement la place
+// (sans le blanc ni les lettres voisines du texte, que le modèle entend juste avant ou juste après)
+function unitMargin(lp, g, T, ids, k, a, b) {
+  const N = ids.length, ge = GMAP[ids[k]];
+  const gp = k > 0 ? GMAP[ids[k - 1]] : -1, gn = k + 1 < N ? GMAP[ids[k + 1]] : -1;
+  let ue = -Infinity, uc = -Infinity, uid = -1;
+  for (let f = Math.max(0, a - 1); f <= Math.min(T - 1, b + 1); f++) {
+    const o = f * NV; if (g[f * NG + ge] > ue) ue = g[f * NG + ge];
+    for (let v = 0; v < NV; v++) {
+      if (v === BLANK_ID) continue; const gv = GMAP[v];
+      if (gv === ge || gv === gp || gv === gn) continue;
+      if (lp[o + v] > uc) { uc = lp[o + v]; uid = v; }
+    }
+  }
+  return uid < 0 || !isFinite(ue) ? null : { mgn: uc - ue, id: uid };
+}
+// signature du récitateur de référence sur un verset : où tombe chaque lettre (trames de 40 ms) et à quel point le
+// modèle l'entend nettement chez lui (avance de la lettre sur tout autre son, ×10, bornée). Petite : se garde en cache.
+export function refStats(lp, T, units) {
+  const ids = units.ids, N = ids.length;
+  if (N < 3 || T < 10) return { ok: false, n: N };
+  const al = forceAlign(lp, T, ids, 1.5, 5, units.word);
+  const on = new Int16Array(N).fill(-1), mgn = new Int8Array(N);
+  let got = 0;
+  for (let k = 0; k < N; k++) {
+    if (al.on[k] < 0 || al.skipped[k] || al.conf[k] < ANCHOR) continue;
+    on[k] = al.on[k]; got++;
+    const m = unitMargin(lp, al.g, T, ids, k, al.on[k], al.end[k]);
+    mgn[k] = m ? Math.max(-120, Math.min(120, Math.round(m.mgn * 10))) : 0;
+  }
+  return { ok: got >= 0.8 * N, n: N, T, on: Array.from(on), mgn: Array.from(mgn), cover: +(got / N).toFixed(2) };
+}
 function editDist(a, b) {
   let d = Array.from({ length: b.length + 1 }, (_, j) => j);
   for (let i = 1; i <= a.length; i++) { const n = [i]; for (let j = 1; j <= b.length; j++) n[j] = Math.min(d[j] + 1, n[j - 1] + 1, d[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); d = n; }
@@ -233,8 +324,9 @@ function silences(energy, T) {
 export function gaps(lp, T, units, al, opts = {}) {
   const ids = units.ids, N = ids.length, out = [];
   if (!al || N < 3) return out;
-  const { needStart = false, needEnd = false, text = null, energy = null } = opts;
-  const { on, end, conf, skipped, first, last } = al, GB = GMAP[BLANK_ID];
+  const { needStart = false, needEnd = false, text = null, energy = null, ref = null, level = 1 } = opts;
+  const SC = level >= 3 ? 0.72 : level >= 2 ? 0.86 : 1; // exigence : avance demandée au son entendu, × SC
+  const { on, end, conf, skipped, first, last, g } = al, GB = GMAP[BLANK_ID];
   const tok = k => TOKENS[ids[k]], wd = k => units.word[k];
   const solid = k => k >= 0 && k < N && on[k] >= 0 && conf[k] >= SURE;
   const near = (k, dir) => { for (let j = k + dir; j >= 0 && j < N; j += dir) if (!skipped[j]) return j; return -1; };
@@ -403,16 +495,46 @@ export function gaps(lp, T, units, al, opts = {}) {
       for (const a of alts) { const id = TID.get(a[0]); if (id == null) continue; const x = lp[f * NV + id]; if (!(best.get(a) > x)) best.set(a, x); }
     }
     let pick = null, pm = 0;
-    for (const [a, x] of best) { const m = x - be - a[2]; if (m >= 0 && (!pick || m > pm)) { pick = a; pm = m; } }
+    for (const [a, x] of best) { const m = x - be - a[2] * SC; if (m >= 0 && (!pick || m > pm)) { pick = a; pm = m; } }
     if (!pick || !solid(near(k, -1)) || !solid(near(k, 1))) continue;
     const [bt, kind] = pick, margin = +(best.get(pick) - be).toFixed(1);
     if (kind === "lettre" || kind === "chadda") {
       const gem = stem(bt).length === 1 && b.length === 2;
-      out.push({ w: wd(k), kind: gem ? "chadda" : "lettre", heard: bt, expected: t, margin, sure: true });
+      out.push({ w: wd(k), u: k, kind: gem ? "chadda" : "lettre", heard: bt, expected: t, margin, sure: true });
     } else if (kind === "voyelle") {
       const vOf = x => VOW.includes(x.slice(-1)) ? x.slice(-1) : "";
-      out.push({ w: wd(k), kind: "voyelle", heard: bt, expected: t, letter: c, from: vOf(t), to: vOf(bt), margin, sure: true, ...(b.endsWith("ڇ") ? { qalqala: true } : {}) });
-    } else out.push({ w: wd(k), kind, heard: bt, expected: t, margin, sure: true });
+      out.push({ w: wd(k), u: k, kind: "voyelle", heard: bt, expected: t, letter: c, from: vOf(t), to: vOf(bt), margin, sure: true, ...(b.endsWith("ڇ") ? { qalqala: true } : {}) });
+    } else out.push({ w: wd(k), u: k, kind, heard: bt, expected: t, margin, sure: true });
+  }
+  // 4 bis) comparaison au récitateur, lettre par lettre : on ne te reproche une lettre que là où le modèle l'entend
+  //    nettement chez lui (sa « signature ») et nettement autre chose chez toi — ce qui permet d'être bien plus fin
+  //    (seuils plus bas) sans fausses alertes là où le modèle lui-même hésite.
+  if (ref && ref.ok && ref.n === N && g) {
+    const done = new Set(out.filter(x => x.u != null).map(x => x.u));
+    const sb = x => stem(x).replace(/ڇ/g, ""), vOf = x => VOW.includes(x.slice(-1)) ? x.slice(-1) : "";
+    for (let k = 0; k < N; k++) {
+      if (on[k] < 0 || skipped[k] || dropOmit.has(k) || done.has(k)) continue;
+      if (ref.on[k] < 0 || ref.mgn[k] > REF_SURE) continue; // chez lui, le modèle n'entend pas cette lettre nettement
+      if (!solid(near(k, -1)) || !solid(near(k, 1))) continue;
+      // dernière voyelle d'un mot avant un arrêt (ou à la fin) : elle tombe normalement, ce n'est pas une faute
+      if (wEnd(k) && (k >= last || (sil && k + 1 < N && on[k + 1] > on[k] && sil(on[k], on[k + 1] - 1).n >= 6))) continue;
+      const m = unitMargin(lp, g, T, ids, k, on[k], end[k]);
+      if (!m) continue;
+      const um = m.mgn, rm = ref.mgn[k] / 10;
+      if (um - rm < REF_GAP * SC) continue;
+      const th = TOKENS[m.id], te = tok(k), cmp = { user: +um.toFixed(1), ref: +rm.toFixed(1) };
+      const bt = sb(th), be2 = sb(te);
+      if (!bt || !be2) continue;
+      const twin = TWINS.some(([grp]) => grp.includes(be2[0]) && grp.includes(bt[0]));
+      const cat = bt === be2 ? "voyelle" : bt[0] === be2[0] ? "chadda" : /[نںم۾]/.test(be2[0] + bt[0]) ? "nun" : twin ? "twin" : "lettre";
+      if (um < REF_USER[cat] * SC) continue;
+      if (bt === be2) out.push({ w: wd(k), u: k, kind: "voyelle", heard: th, expected: te, letter: be2.slice(-1), from: vOf(te), to: vOf(th), sure: true, ref: cmp, ...(stem(te).endsWith("ڇ") ? { qalqala: true } : {}) });
+      else if (bt[0] === be2[0]) { if (!MADD.has(bt[0]) && !NAS.has(bt[0]) && be2.length === 2 && bt.length === 1) out.push({ w: wd(k), u: k, kind: "chadda", heard: th, expected: te, sure: true, ref: cmp }); }
+      else if (be2[0] === "ں" && bt === "ن") out.push({ w: wd(k), u: k, kind: "ikhfa", heard: th, expected: te, sure: true, ref: cmp });
+      else if (be2[0] === "۾" && bt === "ن") out.push({ w: wd(k), u: k, kind: "iqlab", heard: th, expected: te, sure: true, ref: cmp });
+      else if (be2 === "ن" && bt[0] === "ں") out.push({ w: wd(k), u: k, kind: "izhar", heard: th, expected: te, sure: true, ref: cmp });
+      else if (!MADD.has(be2[0]) && !MADD.has(bt[0])) out.push({ w: wd(k), u: k, kind: "lettre", heard: th, expected: te, twin, sure: true, ref: cmp });
+    }
   }
   // les lettres « oubliées » déjà expliquées par un mot changé ne sont pas dites deux fois
   for (let i = out.length - 1; i >= 0; i--) {

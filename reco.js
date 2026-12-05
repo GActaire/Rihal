@@ -3,10 +3,11 @@
 // (studio, téléphone, débutants) — licence NPL-1.2, voir models/NOTICE.txt.
 // Moteur de recherche et de suivi mot à mot : @tilawa/core (licence MIT), compilé dans tilawa/.
 import { createZipformerSession } from "./tilawa/recitation/session.js";
-import * as VX from "./voix.js?v=18";
-import * as DUR from "./duree.js?v=18";
-import { createAnalyzer } from "./analyse.js?v=18";
+import * as VX from "./voix.js?v=19";
+import * as DUR from "./duree.js?v=19";
+import { createAnalyzer } from "./analyse.js?v=19";
 import { StructuralRules } from "./tilawa/recitation/structural.js";
+import { KaldiFbank } from "./tilawa/recitation/fbank.js";
 
 const ORT_CDN = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.24.2/dist/";
 const MODEL = "models/zipformer_a0w_ep1_a05.int8.onnx", CORPUS = "models/zipformer_quran.json";
@@ -52,9 +53,11 @@ let AN = null;   // analyse des versets (analyse.js)
 let perfAudio = 0, perfMs = 0;
 let fed = 0, base = 0, evs = [], lastSent = "", aySent = "", hint = null, searchHeard = 0;
 
-const post = m => postMessage(m);
+const post = (m, tr) => tr ? postMessage(m, tr) : postMessage(m);
 self.__reco = { idle: () => !busy && qn < 4800 }; // pour les tests automatiques
 // (tests automatiques : suivi verset par verset sans le modèle — on lui donne les sons déjà placés dans le texte)
+// (tests automatiques : calcul de la signature du récitateur avec un faux modèle)
+self.__reco.ref = { state: () => ({ q: REF.q.length, mem: [...REF.mem.keys()], att: [...REF.att.keys()], cur: !!REF.cur, level: REF.level }), get: k => REF.mem.get(k), setSess: (r, an, runner) => { raw = r; AN = an; sess = { runner, config: { lostRate: 0.35 } }; }, att: A => { REF.att.set(A.s + ":" + A.a, A); }, tick: () => refTick() };
 self.__reco.trk = (r, an) => { raw = r; AN = an; sess = sess || { config: { lostRate: 0.35 } }; VCUR = null; PEND = null; SW = null; return { step: c => stepChar(c), end: () => endTrack(), state: () => ({ VCUR, PEND }) }; };
 
 // fichier du modèle : depuis le cache de l'appareil, sinon téléchargé une fois (avec avancement)
@@ -114,6 +117,7 @@ function begin() {
   if (hint) sess.engine.setHint(hint);
   EN.h = -1; EN.acc = 0; EN.n = 0;
   q = []; qn = 0; fed = 0; base = 0; on = true; lastSent = ""; aySent = ""; searchHeard = 0; VCUR = null; PEND = null; SW = null; TRK.tr = null; TRK.i = 0; RING.n = 0; RING.t0 = 0; RING.idx = 0;
+  AUD.hi = 0;
 }
 
 function onPort(e) {
@@ -146,7 +150,7 @@ async function pump() {
       const n = Math.min(qn, 32000), x = new Float32Array(n);
       let o = 0;
       while (o < n) { const a = q[0], k = Math.min(a.length, n - o); x.set(a.subarray(0, k), o); o += k; if (k === a.length) q.shift(); else q[0] = a.subarray(k); }
-      enFeed(x, fed);
+      enFeed(x, fed); audFeed(x, fed);
       qn -= n; fed += n; // compté tout de suite : le son qui arrive pendant le calcul suit sans trou
       evs = [];
       const t0 = performance.now();
@@ -157,6 +161,7 @@ async function pump() {
     }
   } catch (err) { post({ t: "fail", msg: String(err && err.message || err) }); on = false; }
   busy = false;
+  refTick(); // calculs du récitateur de référence en attente : entre deux morceaux de ta voix
 }
 
 let relockTo = null; // l'écran a reconnu un verset identique plus proche : on y recale le suivi (entre deux calculs)
@@ -338,7 +343,7 @@ self.onmessage = e => {
   const m = e.data;
   if (m.t === "init") {
     DBG = !!m.ortUrl;
-    if (!loading) loading = load(m.ortUrl).then(r => post({ t: "ready", ...r }), err => { loading = null; post({ t: "error", msg: String(err && err.message || err) }); });
+    if (!loading) loading = load(m.ortUrl).then(r => { post({ t: "ready", ...r }); refTick(); }, err => { loading = null; post({ t: "error", msg: String(err && err.message || err) }); });
   } else if (m.t === "port") {
     port = m.port; port.onmessage = onPort;
   } else if (m.t && m.t.startsWith("cal")) { calMsg(m);
@@ -347,8 +352,97 @@ self.onmessage = e => {
   } else if (m.t === "hint") {
     hint = m.s ? { surah: m.s, ayah: m.a || 1 } : null;
     if (sess) sess.engine.setHint(hint);
+  } else if (m.t === "ref") { refAdd(m);
+  } else if (m.t === "level") { REF.level = m.v || 2;
   }
 };
+
+/* ---------- ta voix, gardée ≈ 95 s : pour te faire réécouter tes erreurs ---------- */
+const AUD = { cap: 16000 * 95, b: null, hi: 0 };
+function audFeed(x, g0) {
+  if (!AUD.b) AUD.b = new Int16Array(AUD.cap);
+  for (let i = 0; i < x.length; i++) { const v = x[i]; AUD.b[(g0 + i) % AUD.cap] = v >= 1 ? 32767 : v <= -1 ? -32767 : Math.round(v * 32767); }
+  AUD.hi = Math.max(AUD.hi, g0 + x.length);
+}
+function audClip(g0, g1) {
+  g0 = Math.max(0, g0, AUD.hi - AUD.cap + 1); g1 = Math.min(g1, AUD.hi);
+  if (!AUD.b || g1 - g0 < 1600) return null;
+  const out = new Int16Array(g1 - g0);
+  for (let g = g0; g < g1; g++) out[g - g0] = AUD.b[g % AUD.cap];
+  return { pcm: out, g0 };
+}
+
+/* ---------- le récitateur de référence, écouté par le même modèle que toi ----------
+   Pour chaque verset, on fait passer sa récitation dans le modèle (en arrière-plan, entre deux morceaux de ta voix) et on
+   garde sa « signature » : où tombe chaque lettre, et à quel point le modèle l'entend nettement chez lui. Tes lettres et
+   tes durées sont alors jugées par rapport à lui : là où le modèle l'entend parfaitement, on peut être bien plus exigeant
+   avec toi ; là où le modèle hésite déjà chez lui, on ne te reproche rien. Gardée sur l'appareil (calculée une fois). */
+const REFV = 1;
+const REF = { rec: null, level: 2, q: [], cur: null, mem: new Map(), runner: null, running: false, want: new Set(), att: new Map(), db: null };
+const refKey = (rec, s, a) => `${rec}|${s}:${a}|${REFV}`;
+function refDb() {
+  if (!REF.db) REF.db = new Promise((res, rej) => { const r = indexedDB.open("rihal-ref", 1); r.onupgradeneeded = () => { if (!r.result.objectStoreNames.contains("stats")) r.result.createObjectStore("stats"); }; r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }).catch(() => null);
+  return REF.db;
+}
+async function refGet(k) {
+  const d = await refDb(); if (!d) return null;
+  return new Promise(res => { try { const t = d.transaction("stats").objectStore("stats").get(k); t.onsuccess = () => res(t.result || null); t.onerror = () => res(null); } catch (_) { res(null); } });
+}
+async function refPut(k, v) { const d = await refDb(); if (!d) return; try { d.transaction("stats", "readwrite").objectStore("stats").put(v, k); } catch (_) {} }
+async function refAdd(m) {
+  if (!m.s || !m.a || !m.x16) return;
+  REF.rec = m.rec;
+  const k = refKey(m.rec, m.s, m.a);
+  if (REF.mem.has(k) || REF.want.has(k)) return;
+  REF.want.add(k);
+  const hit = await refGet(k);
+  if (hit) { REF.want.delete(k); refSet(k, hit, m.s, m.a); return; }
+  REF.q.push({ k, s: m.s, a: m.a, x: m.x16 });
+  while (REF.q.length > 12) REF.want.delete(REF.q.shift().k); // il est passé loin de là : les plus anciens attendront
+  refTick();
+}
+function refSet(k, st, s, a) {
+  REF.mem.set(k, st); if (REF.mem.size > 500) REF.mem.delete(REF.mem.keys().next().value);
+  // ce verset a déjà été analysé sans lui : on le refait, avec lui
+  const A = REF.att.get(s + ":" + a);
+  if (A && k === refKey(REF.rec, s, a)) { REF.att.delete(s + ":" + a); diagRun(A).catch(() => {}); }
+}
+const refOf = (s, a) => REF.rec != null ? REF.mem.get(refKey(REF.rec, s, a)) || null : null;
+async function refTick() {
+  if (REF.running || !sess || (!REF.q.length && !REF.cur)) return;
+  if (busy || (on && qn >= 4800)) return; // ta voix passe d'abord (pump relance ce calcul après)
+  REF.running = true; busy = true;
+  let j = null;
+  try {
+    if (!REF.cur) {
+      j = REF.q.shift();
+      const fb = new KaldiFbank();
+      j.frames = [...fb.acceptWaveform(j.x), ...fb.acceptWaveform(new Float32Array(16000 * 1.5)), ...fb.inputFinished()];
+      j.x = null; j.i = 0; j.lps = []; j.T = 0;
+      if (!REF.runner) { const r = sess.runner; REF.runner = new r.constructor(r.session, r.io, r.Tensor); } // même modèle, état à part
+      REF.runner.reset();
+      REF.cur = j;
+    }
+    j = REF.cur;
+    const chunk = j.frames.slice(j.i, j.i + 200);
+    const p = runLock.then(() => REF.runner.accept(chunk)); runLock = p.catch(() => {});
+    const r = await p;
+    j.i += 200;
+    if (r.frames) { j.lps.push(new Float32Array(r.logProbs.subarray(0, r.frames * 251))); j.T += r.frames; }
+    if (j.i >= j.frames.length) {
+      REF.cur = null;
+      const lp = new Float32Array(j.T * 251); let o = 0; for (const x of j.lps) { lp.set(x, o); o += x.length; }
+      const units = VX.verseUnits(verseWords(j.s, j.a).map(z => z[1]));
+      const st = DUR.refStats(lp, j.T, units);
+      REF.want.delete(j.k);
+      refPut(j.k, st); refSet(j.k, st, j.s, j.a);
+      if (DBG) console.log("RECO réf", j.k, "lettres sûres", st.cover, "trames", j.T);
+    }
+  } catch (err) { if (j) { REF.cur = null; REF.want.delete(j.k); } if (DBG) console.log("RECO réf", err); }
+  busy = false; REF.running = false;
+  if (on && qn >= 4800) pump();
+  if (REF.q.length || REF.cur) setTimeout(refTick, 0);
+}
 
 /* ---------- « Apprendre ma voix » : enregistrement des versets d'étalonnage et apprentissage ---------- */
 function voiceInfo() { return ADP && ADP.A ? { on: !!ADP.on, base: ADP.base, after: ADP.after, n: ADP.n, min: ADP.min, date: ADP.date } : null; }
@@ -498,7 +592,7 @@ function zip(files) { // archive .zip sans compression
 let MORPHO = null, morphoP = null;
 async function morpho() {
   if (MORPHO) return MORPHO;
-  if (!morphoP) morphoP = fetch("data/morpho.json?v=18").then(r => r.ok ? r.json() : null).catch(() => null);
+  if (!morphoP) morphoP = fetch("data/morpho.json?v=19").then(r => r.ok ? r.json() : null).catch(() => null);
   MORPHO = await morphoP; return MORPHO;
 }
 // ctx : { needStart (le verset d'avant vient d'être fini), needEnd (il enchaîne sur le suivant), nextG (début du suivant) }
@@ -511,13 +605,34 @@ async function diagVerse(V, ctx = {}) {
     const from = Math.max(0, RING.n - RING.cap), idx = [];
     for (let n = from; n < RING.n; n++) { const k = n % RING.cap; if (RING.g[k] >= g0 && RING.g[k] <= g1) idx.push(k); }
     if (idx.length < 10) return;
-    const T = idx.length, lp = new Float32Array(T * 251), en = new Float32Array(T);
-    idx.forEach((k, t) => { lp.set(RING.lp.subarray(k * 251, (k + 1) * 251), t * 251); en[t] = enAt(RING.g[k]); });
-    const r = await AN.analyze({ s: V.s, a: V.a, lp, T, energy: en, rate: RATE, needStart: ctx.needStart, needEnd: ctx.needEnd, extra: V.extra || [], debug: DBG });
-    const nw = r.aw.length;
+    const T = idx.length, lp = new Float32Array(T * 251), en = new Float32Array(T), gs = new Float64Array(T);
+    idx.forEach((k, t) => { lp.set(RING.lp.subarray(k * 251, (k + 1) * 251), t * 251); en[t] = enAt(RING.g[k]); gs[t] = RING.g[k]; });
+    const nw = ayahWords(V.s, V.a).length;
     // mots jugés par cette tentative (l'écran garde ce qui avait été vu ailleurs dans le verset)
     const range = [ctx.needStart ? 0 : Math.max(0, V.w0), ctx.needEnd ? nw - 1 : Math.min(nw - 1, V.wMax)];
-    if (DBG) console.log("RECO diag", V.s + ":" + V.a, JSON.stringify(range), ctx.needStart ? "début attendu" : "", ctx.needEnd ? "fin attendue" : "", JSON.stringify(r.words.map(z => [z.w, z.items.map(i => i.kind).join("+")])));
-    post({ t: "diag", s: V.s, a: V.a, words: r.words, dur: r.dur, aw: r.aw, pz: r.pz, range });
+    const clip = audClip(gs[0] - 4800, gs[T - 1] + 4800);
+    const A = { s: V.s, a: V.a, lp, T, en, gs, clip, range, needStart: ctx.needStart, needEnd: ctx.needEnd, extra: V.extra || [], rate: RATE };
+    // le récitateur de référence n'est pas encore prêt pour ce verset : on analysera à nouveau dès qu'il l'est
+    if (REF.rec != null && !refOf(V.s, V.a)) {
+      REF.att.set(V.s + ":" + V.a, { ...A, rate: cloneRate(RATE) });
+      while (REF.att.size > 8) REF.att.delete(REF.att.keys().next().value);
+    }
+    await diagRun(A);
   } catch (err) { if (DBG) console.log("RECO diag", err); }
+}
+const cloneM = m => m ? Object.assign(new DUR.Median(m.n), { v: m.v.slice() }) : new DUR.Median(60);
+const cloneRate = R => ({ short: cloneM(R.short), tabii: cloneM(R.tabii), tempo: cloneM(R.tempo) });
+async function diagRun(A) {
+  const ref = refOf(A.s, A.a);
+  const r = await AN.analyze({ s: A.s, a: A.a, lp: A.lp, T: A.T, energy: A.en, rate: A.rate, needStart: A.needStart, needEnd: A.needEnd, extra: A.extra, ref, level: REF.level, debug: DBG });
+  if (DBG) console.log("RECO diag", A.s + ":" + A.a, JSON.stringify(A.range), ref ? "avec le récitateur" : "sans le récitateur", A.needStart ? "début attendu" : "", A.needEnd ? "fin attendue" : "", JSON.stringify(r.words.map(z => [z.w, z.items.map(i => i.kind).join("+")])));
+  // ta voix sur ce verset (seulement s'il y a quelque chose à te montrer), et où est chaque mot dedans
+  let audio = null, tr = [];
+  const any = r.words.length || (r.dur && r.dur.some(x => x.verdict !== "ok"));
+  if (any && A.clip && r.wf) {
+    const c0 = A.clip.g0, n = A.clip.pcm.length, T = A.T, gs = A.gs;
+    const ws = r.wf.map(f => { if (!f) return null; const a = Math.max(0, Math.round(gs[Math.max(0, f[0] - 6)] - c0)), b = Math.min(n, Math.round(gs[Math.min(T - 1, f[1] + 4)] + FRAME - c0)); return b - a >= 1600 ? [a, b] : null; });
+    const pcm = A.clip.pcm.slice(); audio = { pcm, sr: 16000, ws }; tr = [pcm.buffer];
+  }
+  post({ t: "diag", s: A.s, a: A.a, words: r.words, dur: r.dur, aw: r.aw, pz: r.pz, range: A.range, ref: r.ref, tempo: r.tempo, audio }, tr);
 }
