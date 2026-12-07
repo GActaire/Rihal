@@ -424,8 +424,13 @@ function wordAt(ref, f) {
 
 // Jugement d'un madd : rapport des durées, et écart en temps (harakat) quand il est connu.
 // Le madd ʿāriḍ accepte 2, 4 ou 6 temps : on ne signale que les grands écarts.
-function judge(ratio, type, excess) {
+// strict (mode apprentissage) : tolérances resserrées, pour les madds longs surtout (un temps d'écart suffit)
+function judge(ratio, type, excess, strict) {
   const x = excess == null ? 0 : excess;
+  if (strict) {
+    if (type === "arid") return (ratio < 0.5 || (x < -2 && ratio < 0.75)) ? "court" : (ratio > 1.7 || (x > 3.5 && ratio > 1.3)) ? "long" : "ok";
+    return (ratio < 0.72 || (x < -0.9 && ratio < 0.9)) ? "court" : (ratio > 1.5 || (x > 1.1 && ratio > 1.2)) ? "long" : "ok";
+  }
   if (type === "arid") return (ratio < 0.4 || (x < -3 && ratio < 0.6)) ? "court" : (ratio > 2 || (x > 5 && ratio > 1.4)) ? "long" : "ok";
   return (ratio < 0.6 || (x < -1.5 && ratio < 0.8)) ? "court" : (ratio > 1.75 || (x > 1.5 && ratio > 1.35)) ? "long" : "ok";
 }
@@ -436,7 +441,7 @@ const sec = f => f * HOP / SR;
 
 // ===== Analyse complète d'un verset =====
 // from : trame de la référence où l'élève a commencé (0 = début du verset)
-function analyzeFull(ref, usr, bias, from) {
+function analyzeFull(ref, usr, bias, from, strict) {
   const F = ref.F, G = features(usr);
   const A0 = Math.max(F.a0, Math.round(from || 0));
   if (G.a1 - G.a0 < 20 || F.a1 - A0 < 20) return { items: [], tempo: 1, empty: true };
@@ -461,7 +466,7 @@ function analyzeFull(ref, usr, bias, from) {
     const u = runIn(softU, lo - 6, hi + 6, 6);
     const raw = u.len / (t.rLen * R), ratio = raw / biasOf(bias, t.type);
     const excess = (u.len - t.rLen * R * biasOf(bias, t.type)) / (H * R); // écart en temps (harakat)
-    items.push({ ...base, ref: [s, e], usr: u.seg || [lo, hi], refS: sec(t.rLen * R * biasOf(bias, t.type)), usrS: sec(u.len), raw, ratio, excess, kind: judge(ratio, t.type, excess) });
+    items.push({ ...base, ref: [s, e], usr: u.seg || [lo, hi], refS: sec(t.rLen * R * biasOf(bias, t.type)), usrS: sec(u.len), raw, ratio, excess, kind: judge(ratio, t.type, excess, strict) });
   });
   // voyelles tenues alors que le récitateur ne les tient pas
   const segU = segmentsOf(softU, G.a0, G.a1, 10);
@@ -531,7 +536,8 @@ function analyzeFull(ref, usr, bias, from) {
 }
 
 // Bilan croisé : un madd n'est compté faux que si l'élève s'écarte de TOUS les récitateurs.
-function combine(main, others) {
+// strict : faux si le récitateur choisi le trouve faux, et au moins la moitié des récitateurs dans le même sens.
+function combine(main, others, strict) {
   if (!others || !others.length) return main;
   const out = { ...main, nRefs: 1 + others.length };
   out.items = main.items.filter(it => {
@@ -547,7 +553,11 @@ function combine(main, others) {
     const kinds = [it.kind];
     for (const o of others) { const x = o.items.find(y => y.mi === it.mi); if (x && x.kind !== "nf") kinds.push(x.kind); }
     let kind = it.kind;
-    if (kinds.includes("ok")) kind = "ok";
+    if (strict) {
+      const nC = kinds.filter(k => k === "court").length, nL = kinds.filter(k => k === "long").length, half = kinds.length / 2;
+      kind = it.kind === "court" && nC >= half ? "court" : it.kind === "long" && nL >= half ? "long" : "ok";
+    }
+    else if (kinds.includes("ok")) kind = "ok";
     else if (kinds.every(k => k === "court")) kind = "court";
     else if (kinds.every(k => k === "long")) kind = "long";
     else kind = "ok";
