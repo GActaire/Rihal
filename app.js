@@ -2104,6 +2104,24 @@ function lvGoto(vi, keepAuto) {
   resetRange(); lvSetup(vi); resetRange(); markRange(); hifzBar(); selectVerse(H.link, true);
   setStatus(H.phase === 4 ? `Verset ${S.v[vi].n} déjà appris ✓.` : lvStartMsg());
 }
+// « je connais déjà les versets 1 à k » : ils comptent comme appris (pour l'enchaînement et le rappel)
+function lvKnow(sid, k) {
+  const o = lvGet(); o.ok[sid] = o.ok[sid] || {};
+  for (let a = 1; a <= k; a++) if (!o.ok[sid][a]) o.ok[sid][a] = "avant";
+  lvSet(o);
+}
+const lvKnownPrefix = sid => { const m = lvGet().ok[sid] || {}, n = COUNTS[sid - 1] || 1; let k = 0; while (k < n && m[k + 1]) k++; return k; };
+function lvWhere(sid) {
+  const n = COUNTS[sid - 1] || 1, body = openSheet(`${surName(sid)} : où t'en es ?`);
+  body.appendChild(el("p", "h-note", "Si tu connais déjà le début de la sourate, dis-le : Rihal commence après, et les versets que tu connais servent pour l'enchaînement et le rappel."));
+  const lab = el("label", "field"); lab.appendChild(el("span", null, "Je connais déjà"));
+  const sel = el("select"); const op0 = el("option", null, "Rien, je commence au verset 1"); op0.value = 0; sel.appendChild(op0);
+  for (let a = 1; a < n; a++) { const op = el("option", null, a === 1 ? "Le verset 1" : `Les versets 1 à ${a}`); op.value = a; sel.appendChild(op); }
+  sel.value = Math.min(n - 1, lvKnownPrefix(sid)); lab.appendChild(sel); body.appendChild(lab);
+  const go = el("button", "btn primary"); const upd = () => { go.textContent = `Commencer au verset ${+sel.value + 1}`; }; sel.onchange = upd; upd();
+  go.onclick = () => { const k = +sel.value; if (k) lvKnow(sid, k); closeSheet(); if (H && H.mode === "verset" && S && S.id === sid) lvGoto(k); else lvGo(sid, k + 1); };
+  body.appendChild(go);
+}
 function lvNextRec() { const o = lvGet(); const r = o.recs[(H.ri || 0) % o.recs.length]; H.ri = (H.ri || 0) + 1; return r; }
 function lvTip() {
   const V = S.v[H.from];
@@ -2171,6 +2189,7 @@ function learnBar() {
   } else {
     const auto = el("button", "btn primary", H.auto ? "⏸ Pause" : "▶ Enchaîner"); auto.onclick = () => H.auto ? lvPause() : lvLoop(); acts.appendChild(auto);
     const lis = el("button", "btn", "Écouter"); lis.onclick = () => { H.auto = false; playFrom(H.link, { rec: lvNextRec(), to: H.chainTo }); }; acts.appendChild(lis);
+    if (H.from > 0 && !lvOk(S.id, S.v[H.from - 1].n, o) && H.phase === 1 && !H.nr) { const kn = el("button", "btn", `Je connais déjà v. 1–${S.v[H.from - 1].n}`); kn.onclick = () => { lvKnow(S.id, S.v[H.from - 1].n); lvGoto(H.from); setStatus(`Noté : versets 1 à ${S.v[H.from - 1].n} déjà connus ✓. ${lvStartMsg()}`, "ok"); }; acts.appendChild(kn); }
     if (H.phase === 0) { const sk = el("button", "btn", "Passer le rappel"); sk.onclick = () => { H.need0 = 0; lvApplyPhase(); resetRange(); markRange(); learnBar(); setStatus(lvStartMsg()); }; acts.appendChild(sk); }
     const pv = el("button", "btn", "‹"); pv.title = "Verset précédent"; pv.disabled = H.from === 0; pv.onclick = () => lvGoto(H.from - 1);
     const nx = el("button", "btn", "›"); nx.title = "Verset suivant"; nx.disabled = H.from >= S.v.length - 1; nx.onclick = () => lvGoto(H.from + 1);
@@ -2186,6 +2205,7 @@ function learnBar() {
   set.appendChild(el("p", "lv-how", "Le nombre de répétitions dépend du verset : sa longueur, ses madds longs et chaddas, et les fois où tu as buté dessus. De mémoire, ce n'est pas un nombre de répétitions qu'il faut atteindre mais un nombre de récitations réussies : chaque raté en ajoute une. Ensuite tu enchaînes avec les versets déjà appris (1, puis 1-2, puis 1-2-3…), et un autre jour tu commences par les réciter de mémoire avant d'en apprendre un nouveau. En mode apprentissage, la durée des madds est jugée plus finement qu'en récitation libre."));
   const lab = el("label", "lv-strict"); const cb = el("input"); cb.type = "checkbox"; cb.checked = !!o.strict; cb.onchange = () => { const q = lvGet(); q.strict = cb.checked; lvSet(q); learnBar(); };
   lab.append(cb, document.createTextNode(" Exigeant : ne compter que les récitations sans aucune faute (tajwid et prononciation compris)")); set.appendChild(lab);
+  const wh = el("button", "btn", "Où j'en suis dans cette sourate…"); wh.onclick = () => lvWhere(S.id); set.appendChild(wh);
   b.appendChild(set);
   $("pages").classList.toggle("masked", H.step === 2);
 }
@@ -2363,7 +2383,7 @@ function lvPick() {
     list.textContent = ""; const k = norm(q.value.trim());
     chapters.filter(c => !k || String(c.id) === k || norm(c.n).includes(k) || norm(c.fr).includes(k)).forEach(c => {
       const b = el("button", "lv-row"); const l = el("span", "c-main"); l.appendChild(el("b", null, `${c.id}. ${c.n}`)); l.appendChild(el("span", null, `${c.fr || ""} · ${c.c} versets`)); b.appendChild(l); b.appendChild(el("span", "ar-name", c.a || ""));
-      b.onclick = () => { closeSheet(); lvGo(c.id, lvNextOf(c.id)); }; list.appendChild(b);
+      b.onclick = () => { closeSheet(); setTimeout(() => lvWhere(c.id), 250); }; list.appendChild(b);
     });
   };
   q.oninput = draw; draw();
@@ -2508,6 +2528,7 @@ function scopeLabel(o) {
 const fmtN = (x, d = 1) => { const v = Math.round(x * 10 ** d) / 10 ** d; return String(v).replace(".", ","); };
 const pagesTxt = x => x < 0.95 ? `${fmtN(x * 15, 0)} lignes` : `${fmtN(x)} page${x >= 1.95 ? "s" : ""}`;
 const partTxt = c => `${surName(c.s)} ${c.a === c.b ? c.a : c.a + "–" + c.b}`;
+const partTxtFull = c => c.a === 1 && c.b === (COUNTS[c.s - 1] || 0) ? `${surName(c.s)} (en entier)` : partTxt(c);
 const dLong = d => { const t = RP.parse(d); return t.toLocaleDateString("fr-FR", t.getFullYear() === new Date().getFullYear() ? { weekday: "long", day: "numeric", month: "long" } : { day: "numeric", month: "long", year: "numeric" }); };
 const pagesOf = parts => { const a = Math.min(...parts.map(c => Math.min(c.p0, c.p1))), b = Math.max(...parts.map(c => Math.max(c.p0, c.p1))); return a === b ? `page ${a}` : `pages ${a}–${b}`; };
 
@@ -2534,8 +2555,11 @@ function vState(x, since, P) {
   if (!e || !e.d || e.d < since) return null;
   return e.st === 1 ? "bad" : e.st === 2 ? "tj" : "ok";
 }
+// versets déjà appris au début de l'objectif (dans l'ordre de travail) : le plan commence après
+function objKnown(o) { if (!o.known) return []; const [g0, g1] = RP.range(o.type, o.from, o.to); return RP.order(g0, g1, o.dir).slice(0, o.known); }
 function objPlan(o) {
   const base = { type: o.type, from: o.from, to: o.to, dir: o.dir, days: o.days };
+  if (!o.re && o.known) { const [g0, g1] = RP.range(o.type, o.from, o.to); base.list = RP.order(g0, g1, o.dir).slice(o.known); if (!base.list.length) base.list = [g1]; }
   if (o.re) return RP.make({ ...base, list: o.re.list, start: o.re.start, n: Math.max(1, RP.workDays(o.re.start, o.end, null).length), unit: "jours" });
   return RP.make({ ...base, start: o.start, n: o.n, unit: o.unit });
 }
@@ -2557,8 +2581,9 @@ function objSummary(o) {
   let done = 0, donePages = 0, bad = 0, tj = 0;
   for (let x = g0; x <= g1; x++) { const st = vState(x, o.start, P); if (st === "ok" || st === "tj") { done++; donePages += RP.weight(x); } if (st === "bad") bad++; if (st === "tj") tj++; }
   for (const d of pl.days) if (o.marks && o.marks[d.date]) for (const x of d.verses) if (!vState(x, o.start, P)) { done++; donePages += RP.weight(x); }
+  let knownPages = 0; for (const x of objKnown(o)) { knownPages += RP.weight(x); if (!vState(x, o.start, P)) { done++; donePages += RP.weight(x); } }
   const total = RP.order(g0, g1, "debut").reduce((t, x) => t + RP.weight(x), 0);
-  const expected = (o.re ? o.re.before : 0) + pl.days.filter(d => d.date < today).reduce((t, d) => t + d.pages, 0);
+  const expected = (o.re ? o.re.before : knownPages) + pl.days.filter(d => d.date < today).reduce((t, d) => t + d.pages, 0);
   const todayDay = pl.days.find(d => d.date === today) || null;
   return { pl, P, g0, g1, done, donePages, bad, tj, total, expected: Math.min(total, expected), todayDay, verses: g1 - g0 + 1 };
 }
@@ -2595,15 +2620,30 @@ function objForm(v, cur0) {
   const box = el("div", "settings");
   const sel = (label, opts, val, on) => { const lab = el("label", "field"); lab.appendChild(el("span", null, label)); const s = el("select"); opts.forEach(([k, t]) => { const op = el("option", null, t); op.value = k; s.appendChild(op); }); s.value = val; s.onchange = () => on(s.value); lab.appendChild(s); return lab; };
   box.appendChild(sel("But", [["apprendre", "Apprendre par cœur (hifz)"], ["reviser", "Réviser ce que je connais déjà"]], d.mode, x => { d.mode = x; redraw(); }));
-  box.appendChild(sel("Portion", OBJ_TYPES, d.type, x => { d.type = x; const mx = objMax(x); d.from = x === "juz" ? 30 : x === "hizb" ? 59 : x === "sourate" ? 78 : x === "page" ? 582 : 1; d.to = x === "juz" ? 30 : x === "hizb" ? 60 : x === "sourate" ? 114 : x === "page" ? 604 : 1; if (d.to > mx) d.to = mx; redraw(true); }));
+  box.appendChild(sel("Portion", OBJ_TYPES, d.type, x => { d.type = x; d.known = 0; const mx = objMax(x); d.from = x === "juz" ? 30 : x === "hizb" ? 59 : x === "sourate" ? 78 : x === "page" ? 582 : 1; d.to = x === "juz" ? 30 : x === "hizb" ? 60 : x === "sourate" ? 114 : x === "page" ? 604 : 1; if (d.to > mx) d.to = mx; redraw(true); }));
   if (d.type !== "tout") {
     const mx = objMax(d.type), opts = []; for (let k = 1; k <= mx; k++) opts.push([k, unitLabelObj(d.type, k)]);
     const r2 = el("div", "o-row2");
-    r2.appendChild(sel("De", opts, d.from, x => { d.from = +x; if (d.to < d.from) d.to = d.from; redraw(true); }));
-    r2.appendChild(sel("À", opts, d.to, x => { d.to = +x; if (d.to < d.from) d.from = d.to; redraw(true); }));
+    r2.appendChild(sel("De", opts, d.from, x => { d.from = +x; d.known = 0; if (d.to < d.from) d.to = d.from; redraw(true); }));
+    r2.appendChild(sel("À", opts, d.to, x => { d.to = +x; d.known = 0; if (d.to < d.from) d.from = d.to; redraw(true); }));
     box.appendChild(r2);
   }
-  box.appendChild(sel("Ordre", [["fin", "De la fin vers le début (an-Nâs d'abord)"], ["debut", "Du début vers la fin"]], d.dir, x => { d.dir = x; redraw(); }));
+  box.appendChild(sel("Ordre", [["fin", "De la fin vers le début (an-Nâs d'abord)"], ["debut", "Du début vers la fin"]], d.dir, x => { d.dir = x; d.known = 0; redraw(); }));
+  // où j'en suis : ce qui est déjà appris au début (dans l'ordre choisi), pour partir de là
+  if (d.mode === "apprendre") {
+    const [k0, k1] = RP.range(d.type, d.from, d.to), parts = RP.chunks(RP.order(k0, k1, d.dir));
+    const ends = []; let acc = 0; parts.forEach(c => { acc += c.n; ends.push(acc); });
+    d.known = Math.max(0, Math.min(+d.known || 0, acc - 1));
+    let pi = 0; while (pi < parts.length && ends[pi] <= d.known) pi++; // morceau (sourate) où l'on s'arrête
+    const fullK = pi ? ends[pi - 1] : 0, partK = d.known - fullK;
+    const first = parts[0];
+    const o1 = [[0, "Rien, je pars du début"]]; for (let i = 0; i < parts.length - 1; i++) o1.push([i + 1, i === 0 ? `${partTxtFull(parts[0])}` : `De ${surName(first.s)} jusqu'à ${surName(parts[i].s)} (en entier)`]);
+    const r4 = el("div", "o-row2");
+    r4.appendChild(sel("Déjà appris", o1, pi, x => { const i = +x; d.known = i ? ends[i - 1] : 0; redraw(); }));
+    const nx = parts[pi];
+    if (nx && nx.n > 1) { const o2 = [[0, "rien"]]; for (let a = nx.a; a < nx.b; a++) o2.push([a - nx.a + 1, a === nx.a ? `le verset ${a}` : `versets ${nx.a} à ${a}`]); r4.appendChild(sel(`Et dans ${surName(nx.s)}`, o2, partK, x => { d.known = fullK + +x; redraw(); })); }
+    box.appendChild(r4);
+  }
   // durée
   const lab = el("label", "field"); lab.appendChild(el("span", null, "En combien de temps ?"));
   const r3 = el("div", "o-row3"), num = el("input"); num.type = "number"; num.min = 1; num.max = 999; num.value = d.n; num.inputMode = "numeric";
@@ -2621,8 +2661,10 @@ function objForm(v, cur0) {
   lab3.appendChild(ch); box.appendChild(lab3);
   v.appendChild(box);
   // le calcul
-  const p = RP.make(d), calc = el("div", "o-calc");
-  calc.appendChild(el("span", null, `${scopeLabel(d)} : ${fmtN(p.total)} pages, ${p.verses} versets · du ${dLong(d.start)} au ${dLong(p.end)} (${p.days.length} jour${p.days.length > 1 ? "s" : ""} de travail)`));
+  const p = objPlan(d), calc = el("div", "o-calc");
+  const kn = d.mode === "apprendre" ? objKnown(d) : [];
+  if (kn.length) calc.appendChild(el("span", "h-note", `Déjà appris : ${kn.length} versets (${pagesTxt(kn.reduce((t, x) => t + RP.weight(x), 0))}). Le plan commence après.`));
+  calc.appendChild(el("span", null, `${scopeLabel(d)} : ${kn.length ? "reste " : ""}${fmtN(p.total)} pages, ${p.verses} versets · du ${dLong(d.start)} au ${dLong(p.end)} (${p.days.length} jour${p.days.length > 1 ? "s" : ""} de travail)`));
   const big = el("div", "o-big", `${pagesTxt(p.perDay)} par jour`); calc.appendChild(big);
   const span = RP.workDays(d.start, p.end, null).length;
   calc.appendChild(el("span", null, `${span >= 7 ? `soit ${pagesTxt(p.perWeek)} par semaine` : `${p.days.length} jour${p.days.length > 1 ? "s" : ""} de travail`}${span >= 28 ? ` · ${pagesTxt(p.perMonth)} par mois` : ""}${p.perDay >= 0.95 ? ` · environ ${fmtN(p.lines, 0)} lignes par jour` : ""} (mushaf de Médine, 15 lignes par page)`));
@@ -2632,7 +2674,12 @@ function objForm(v, cur0) {
   v.appendChild(calc);
   const acts = el("div", "acts");
   const ok = el("button", "btn primary", cur0 ? "Enregistrer les changements" : "Créer mon objectif");
-  ok.onclick = () => { const o = { ...d, end: p.end, created: cur0 ? cur0.created : dstr(), marks: cur0 && cur0.start === d.start ? cur0.marks || {} : {} }; delete o.re; objSet(o); objDraft = null; renderObjectif(); };
+  ok.onclick = () => {
+    const o = { ...d, end: p.end, created: cur0 ? cur0.created : dstr(), marks: cur0 && cur0.start === d.start ? cur0.marks || {} : {} }; delete o.re;
+    if (o.mode !== "apprendre") delete o.known;
+    if (o.known) { const lv = lvGet(); for (const x of objKnown(o)) { const [ss, aa] = RP.sa(x); lv.ok[ss] = lv.ok[ss] || {}; if (!lv.ok[ss][aa]) lv.ok[ss][aa] = "avant"; } lvSet(lv); }
+    objSet(o); objDraft = null; renderObjectif();
+  };
   acts.appendChild(ok);
   if (cur0) { const c = el("button", "btn", "Annuler"); c.onclick = () => { objDraft = null; renderObjectif(); }; acts.appendChild(c); }
   v.appendChild(acts);
