@@ -329,9 +329,10 @@ function renderArabe() {
   const head = el("header", "lt"); const hl = el("div"); hl.appendChild(el("h1", null, "Arabe")); hl.appendChild(el("p", "lt-sub", "Méthode de Médine : comprends, retiens, parle.")); head.appendChild(hl); head.appendChild(ar("span", "lt-ar", "العَرَبِيَّة")); v.appendChild(head);
   dailyBox(v); arBadge();
   const seg = el("div", "seg ar-seg");
-  [["lecons", "Leçons"], ["cartes", "Cartes"], ["ia", "Assistant"]].forEach(([k, lab]) => { const b = el("button", k === o.seg ? "on" : null, lab); b.onclick = () => { o.seg = k; arSet(o); renderArabe(); }; seg.appendChild(b); });
+  [["lecons", "Leçons"], ["cartes", "Cartes"], ["ecrit", "Écrit"], ["ia", "Assistant"]].forEach(([k, lab]) => { const b = el("button", k === o.seg ? "on" : null, lab); b.onclick = () => { o.seg = k; arSet(o); renderArabe(); }; seg.appendChild(b); });
   v.appendChild(seg);
-  if (o.seg === "cartes") cardsView(v, o); else if (o.seg === "ia") iaView(v, o); else lessonsView(v, o);
+  if (o.seg === "cartes") cardsView(v, o); else if (o.seg === "ia") iaView(v, o);
+  else if (o.seg === "ecrit") { if (window.RihalEcrit) window.RihalEcrit.view(v, o); } else lessonsView(v, o);
 }
 window.renderArabe = renderArabe;
 
@@ -420,6 +421,7 @@ function lessonPage(v, t, n) {
   warmPhotos(pool.map(c => c.v));
   v.appendChild(el("div", "group-h", `Les mots de la leçon · ${pool.length}`));
   const go = el("button", "btn primary ar-go", "Réviser ces mots en cartes"); go.onclick = () => startSession({ pool, lesson: { t, n } }); v.appendChild(go);
+  if (window.RihalEcrit) { const ex = el("button", "btn ar-go", "Exercices écrits sur cette leçon"); ex.onclick = () => window.RihalEcrit.start({ t, n }); v.appendChild(ex); }
   const grid = el("div", "mini-grid");
   pool.forEach(c => {
     const b = el("button", "mini" + (fc.c[c.id] ? " seen" : ""));
@@ -670,7 +672,7 @@ function iaView(v, o) {
   g.appendChild(c); v.appendChild(g);
 }
 
-window.RihalArabe = { lesson, poolUpTo, grade, counts, emojiOk, speakAr, startSession };
+window.RihalArabe = { lesson, poolUpTo, grade, counts, emojiOk, speakAr, startSession, imgEl, hasImg, whereBox, NT };
 // la pastille de l'onglet : à l'ouverture, au retour dans l'appli, et de temps en temps (les cartes en cours d'apprentissage reviennent en quelques minutes)
 arBadge();
 document.addEventListener("visibilitychange", () => { if (!document.hidden) { arBadge(); if (/^#arabe$/.test(location.hash) && !FC) renderArabe(); } });
