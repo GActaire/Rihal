@@ -37,7 +37,7 @@ const saveSettings = p => store.set("settings", { ...settings(), ...p });
 let chapters = [], S = null, cur = 0, ctx = null, playing = null, calibMode = false;
 let wordEls = [], veEls = [], results = [], usrBufs = [];
 let rec = null, listen = null, pendingStart = false;
-const worker = new Worker("worker.js?v=20");
+const worker = new Worker("worker.js?v=21");
 
 /* ---------- petite base locale (IndexedDB) ---------- */
 let dbp = null;
@@ -647,7 +647,7 @@ function startSession(cap, o) {
   prepAround(o.i);
   const others = st.multi && !calibMode ? RECITERS.filter(r => r.id !== st.rec && r.id !== 12).map(r => r.id) : [];
   const lim = H ? H.to + 1 : S.v.length;
-  const msg = { t: "start", wc: S.v.slice(0, lim).map(V => V.w.length), keys: S.v.slice(0, lim).map((_, i) => keyOf(i, st.rec)), extra: S.v.slice(0, lim).map((_, i) => others.map(r => keyOf(i, r))), i: o.i, rate: cap.rate, profile: voice && voice.profile, bias: voice && voice.bias, calib: calibMode, locate: !calibMode && !o.fromScan && !asrReady(), asr: asrReady() && !calibMode, dbg: !!window.__RIHAL_ORT_URL, tune: window.__RIHAL_TUNE || null };
+  const msg = { t: "start", wc: S.v.slice(0, lim).map(V => V.w.length), keys: S.v.slice(0, lim).map((_, i) => keyOf(i, st.rec)), extra: S.v.slice(0, lim).map((_, i) => others.map(r => keyOf(i, r))), i: o.i, rate: cap.rate, profile: voice && voice.profile, bias: voice && voice.bias, calib: calibMode, strictMadd: !!(H && H.mode === "verset"), locate: !calibMode && !o.fromScan && !asrReady(), asr: asrReady() && !calibMode, dbg: !!window.__RIHAL_ORT_URL, tune: window.__RIHAL_TUNE || null };
   if (o.fromScan) msg.fromScan = o.fromScan;
   if (msg.asr) recoHint(S.id, o.i);
   sendToWorker(cap, msg);
@@ -1384,7 +1384,7 @@ function openVerse(vi) {
   const again = el("button", "btn primary", "Réciter ce verset à nouveau"); again.onclick = () => retryVerse(vi);
   const lst = el("button", "btn", "Écouter le verset"); lst.onclick = () => { if (res.refBuf) play(res.refBuf, 0, res.refBuf.duration); };
   acts.append(again, lst);
-  if (!H) { const lv = el("button", "btn", "L'apprendre (×" + lvGet().goal + ")"); lv.onclick = () => { closeSheet(); startLearn(vi); }; acts.appendChild(lv); }
+  if (!H) { const lv = el("button", "btn", "L'apprendre"); lv.onclick = () => { closeSheet(); startLearn(vi); }; acts.appendChild(lv); }
   body.appendChild(acts);
 }
 function ring(f) {
@@ -1988,32 +1988,109 @@ function logFree() {
   S.t0 = Date.now();
 }
 
-/* ---------- apprendre verset par verset : « répéter 30 fois » ----------
-   Pour chaque verset : écoute un récitateur (au choix, en alternance), récite ; Rihal compte les récitations sans oubli.
-   1er tiers : texte sous les yeux ; 2e tiers : de mémoire ; 3e tiers : de mémoire en partant du verset d'avant (on relie).
-   Le compte de chaque verset reste sur l'appareil. */
-const LV_DEF = { goal: 30, recs: [6, 12, 9], strict: false };
+/* ---------- apprendre verset par verset : répétitions adaptées à chaque verset ----------
+   Plus de « 30 fois » fixe. Pour chaque verset, Rihal calcule un plan selon sa longueur, sa densité de tajwid
+   (madds longs, chaddas) et les fois où tu as buté dessus :
+   0. Rappel (un autre jour) : réciter de mémoire les versets appris avant, une fois sans oubli (réapprentissage espacé).
+   1. Écoute et lis : texte sous les yeux, de 3 à 9 lectures (un madd raté ajoute une lecture, et on réécoute).
+   2. De mémoire : il faut réussir de 3 à 7 récitations sans oubli (critère de réussite, pas un nombre fixe) ; chaque raté
+      en ajoute une, après une nouvelle écoute.
+   3. Enchaîne : les versets déjà appris + celui-ci, d'un seul tenant (1 ; 1-2 ; 1-2-3…), sur une page environ au plus.
+   Les comptes et l'état de chaque verset restent sur l'appareil. */
+const LV_DEF = { pace: 1, recs: [6, 12, 9], strict: false };
+const LV_PACE = [[0.75, "Léger"], [1, "Normal"], [1.35, "Solide"]];
+const LV_CHAIN_WORDS = 160, LV_CHAIN_MAX = 12; // l'enchaînement couvre une page environ ; au-delà, il glisse
 let pendingL = null;
-const lvGet = () => { const o = { ...LV_DEF, ...store.get("lv", {}) }; o.s = o.s || {}; o.recs = (o.recs || []).filter(id => RECITERS.some(r => r.id === id)); if (!o.recs.length) o.recs = [settings().rec]; return o; };
+function lvGet() {
+  const o = { ...LV_DEF, ...store.get("lv", {}) };
+  o.s = o.s || {}; o.f = o.f || {}; o.rap = o.rap || {};
+  if (!o.ok) { // ancienne version (objectif fixe) : un verset compté assez de fois est appris
+    o.ok = {}; const g = o.goal || 30;
+    for (const sid of Object.keys(o.s)) for (const a of Object.keys(o.s[sid])) if (o.s[sid][a] >= g) (o.ok[sid] = o.ok[sid] || {})[a] = "avant";
+    store.set("lv", o);
+  }
+  o.recs = (o.recs || []).filter(id => RECITERS.some(r => r.id === id)); if (!o.recs.length) o.recs = [settings().rec];
+  return o;
+}
 const lvSet = o => store.set("lv", o);
 const lvCount = (s, a) => ((lvGet().s[s] || {})[a] || 0);
+const lvOk = (s, a, o) => !!(((o || lvGet()).ok[s] || {})[a]);
 function lvAdd(s, a, d) { const o = lvGet(); o.s[s] = o.s[s] || {}; o.s[s][a] = Math.max(0, (o.s[s][a] || 0) + d); lvSet(o); return o.s[s][a]; }
-const lvCut = g => [0, Math.round(g / 3), Math.round(2 * g / 3), g];
-const lvPhase = (n, g) => { const c = lvCut(g); return n < c[1] ? 1 : n < c[2] ? 2 : 3; };
+function lvFail(s, a) { const o = lvGet(); o.f[s] = o.f[s] || {}; o.f[s][a] = (o.f[s][a] || 0) + 1; lvSet(o); }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+const lvClamp = (x, a, b) => Math.max(a, Math.min(b, x));
+
+// difficulté d'un verset (1 = court et simple, ~3,5 = long, dense, ou souvent raté)
+function lvDiff(vi) {
+  const V = S.v[vi], o = lvGet();
+  const txt = V.w.map(x => x[0]).join(" "), nw = V.w.length;
+  const maddL = (txt.match(/ٓ/g) || []).length;  // madds longs (signe ~ : 4 à 6 temps)
+  const shadda = (txt.match(/ّ/g) || []).length;
+  const fails = (o.f[S.id] || {})[V.n] || 0;
+  const len = lvClamp((nw - 4) / 14, 0, 1.3);
+  const tj = lvClamp((maddL + 0.25 * shadda) / (nw + 3) * 1.6, 0, 0.6);
+  const pers = lvClamp(fails * 0.15, 0, 0.9);
+  return { d: 1 + len + tj + pers, nw, maddL, fails };
+}
+function lvPlan(vi) {
+  const o = lvGet(), k = o.pace || 1, x = lvDiff(vi);
+  const read = lvClamp(Math.round(k * (1 + 2 * x.d)), 2, 10);   // d=1 → 3 ; d=2 → 5 ; d=3 → 7
+  const mem = lvClamp(Math.round(k * (2 + x.d)), 2, 8);         // d=1 → 3 ; d=2 → 4 ; d=3 → 5
+  return { ...x, read, mem, read0: read, mem0: mem };
+}
+// début de l'enchaînement : les versets appris juste avant (une page environ au plus)
+function lvChainStart(vi) {
+  const o = lvGet(), ok = o.ok[S.id] || {};
+  let j = vi, words = S.v[vi].w.length;
+  while (j > 0 && ok[S.v[j - 1].n] && vi - j < LV_CHAIN_MAX) {
+    const w = S.v[j - 1].w.length;
+    if (j < vi && words + w > LV_CHAIN_WORDS) break;
+    words += w; j--;
+  }
+  return j;
+}
+function lvSave() { const o = lvGet(); o.p = { s: S.id, a: S.v[H.from].n, nr: H.nr, nm: H.nm, nc: H.nc, n0: H.n0, read: H.plan.read, mem: H.plan.mem, chain: H.plan.chain }; lvSet(o); }
+// prépare le verset vi (plan, progression, rappel)
+function lvSetup(vi) {
+  const o = lvGet(), V = S.v[vi], today = dstr();
+  H.from = H.to = vi; H.plan = lvPlan(vi); H.c0 = lvChainStart(vi);
+  H.plan.chain = H.c0 < vi ? (vi - H.c0 >= 5 ? 1 : 2) : 0; H.plan.chain0 = H.plan.chain;
+  H.nr = H.nm = H.nc = H.n0 = 0; H.need0 = 0; H.n = lvCount(S.id, V.n); H.phase = null; H.fb = null;
+  H.listens = 0; H.hints = new Set(); H.again = false; H.againAt = null; H.free = null;
+  if (lvOk(S.id, V.n, o)) { H.nr = H.plan.read; H.nm = H.plan.mem; H.nc = H.plan.chain; }
+  else {
+    const p = o.p;
+    if (p && p.s === S.id && p.a === V.n) { H.nr = p.nr || 0; H.nm = p.nm || 0; H.nc = p.nc || 0; H.n0 = p.n0 || 0; H.plan.read = Math.max(H.plan.read, p.read || 0); H.plan.mem = Math.max(H.plan.mem, p.mem || 0); H.plan.chain = Math.max(H.plan.chain, p.chain || 0); }
+    // rappel : les versets d'avant ont été appris un autre jour, et on ne les a pas encore récités aujourd'hui
+    const ok = o.ok[S.id] || {};
+    if (H.c0 < vi && o.rap[S.id] !== today && !H.nr && !H.nm) {
+      let recent = false; for (let j = H.c0; j < vi; j++) if (ok[S.v[j].n] === today) recent = true;
+      if (!recent) H.need0 = 1;
+    }
+  }
+  lvApplyPhase();
+}
 function lvApplyPhase() {
-  const ph = lvPhase(H.n, H.goal), was = H.phase;
-  H.phase = ph; H.step = ph === 1 ? 1 : 2; H.link = ph === 3 && H.from > 0 ? H.from - 1 : H.from;
-  return was && was !== ph;
+  const p = H.plan, was = H.phase;
+  const ph = H.n0 < H.need0 ? 0 : H.nr < p.read ? 1 : H.nm < p.mem ? 2 : H.nc < p.chain ? 3 : 4;
+  H.phase = ph; H.step = ph === 1 || ph === 4 ? 1 : 2;
+  H.link = ph === 0 || ph === 3 ? H.c0 : H.from;
+  H.chainTo = ph === 0 ? H.from - 1 : H.from;
+  if (ph === 4) { const o = lvGet(); if (!lvOk(S.id, S.v[H.from].n, o)) { o.ok[S.id] = o.ok[S.id] || {}; o.ok[S.id][S.v[H.from].n] = dstr(); if (o.p && o.p.s === S.id) delete o.p; lvSet(o); } }
+  return was != null && was !== ph;
 }
 function startLearn(vi) {
   if (!S || calibMode) return;
   stopAll();
-  const o = lvGet(), V = S.v[vi];
-  H = { mode: "verset", s: S.id, from: vi, to: vi, link: vi, step: 1, n: lvCount(S.id, V.n), goal: o.goal, hints: new Set(), t0: Date.now(), ri: 0, auto: false, listens: 0, weak: [] };
-  lvApplyPhase(); resetRange(); markRange(); hifzBar(); selectVerse(vi, true);
+  H = { mode: "verset", s: S.id, from: vi, to: vi, link: vi, step: 1, t0: Date.now(), ri: 0, auto: false, weak: [] };
+  lvSetup(vi); resetRange(); markRange(); hifzBar(); selectVerse(H.link, true);
   $("learnBtn").classList.add("on");
-  setStatus(H.n >= H.goal ? `Verset ${V.n} déjà appris (${H.n} fois) ✓. Tu peux continuer ou passer au suivant.` : "Écoute le verset, puis récite-le : chaque récitation sans oubli compte.");
+  setStatus(H.phase === 4 ? `Verset ${S.v[vi].n} déjà appris ✓. Tu peux le réviser ou passer au suivant.` : lvStartMsg());
+}
+function lvStartMsg() {
+  const p = H.plan;
+  if (H.phase === 0) return `D'abord un rappel : récite de mémoire les versets ${S.v[H.c0].n} à ${S.v[H.from - 1].n}, appris un autre jour.`;
+  return `Verset ${S.v[H.from].n} (${p.nw} mots${p.maddL ? `, ${p.maddL} madd${p.maddL > 1 ? "s" : ""} long${p.maddL > 1 ? "s" : ""}` : ""}) : ${p.read} lectures, puis ${p.mem} réussies de mémoire${p.chain ? `, puis enchaîner` : ""}.`;
 }
 function lvExit() {
   stopAll(); const vi = H ? H.from : cur;
@@ -2021,41 +2098,57 @@ function lvExit() {
   for (let i = 0; i < results.length; i++) if (results[i]) markVerse(i);
   selectVerse(vi, false); setStatus("Touche le micro et récite : Rihal reconnaît le verset tout seul.");
 }
-function lvGoto(vi) {
+function lvGoto(vi, keepAuto) {
   if (!H || vi < 0 || vi >= S.v.length) return;
-  stopAll(); H.auto = false;
-  H.from = H.to = vi; H.n = lvCount(S.id, S.v[vi].n); H.goal = lvGet().goal; H.phase = 0; H.listens = 0; H.hints = new Set();
-  lvApplyPhase(); resetRange(); markRange(); hifzBar(); selectVerse(vi, true);
-  setStatus(H.n >= H.goal ? `Verset ${S.v[vi].n} déjà appris ✓.` : `Verset ${S.v[vi].n} : écoute-le, puis récite-le.`);
+  stopAll(); if (!keepAuto) H.auto = false;
+  resetRange(); lvSetup(vi); resetRange(); markRange(); hifzBar(); selectVerse(H.link, true);
+  setStatus(H.phase === 4 ? `Verset ${S.v[vi].n} déjà appris ✓.` : lvStartMsg());
 }
 function lvNextRec() { const o = lvGet(); const r = o.recs[(H.ri || 0) % o.recs.length]; H.ri = (H.ri || 0) + 1; return r; }
 function lvTip() {
   const V = S.v[H.from];
-  if (H.n >= H.goal) return `Verset ${V.n} appris : ${H.n} récitations ✓. Passe au suivant, ou récite depuis le début de la sourate pour bien relier.`;
-  if (H.phase === 1) return "Écoute, puis récite avec le texte sous les yeux. Chaque récitation sans oubli compte (les petites fautes de tajwid sont montrées en couleur).";
-  if (H.phase === 2) return "Texte caché : récite de mémoire. Bloqué ? Touche un mot caché pour le voir (cette fois-là ne compte pas).";
-  return H.from > 0 ? `Pour relier : commence au verset ${S.v[H.from - 1].n} et enchaîne avec le ${V.n}, de mémoire.` : "De mémoire, encore quelques fois.";
+  if (H.free) return `De mémoire : du verset ${S.v[H.free.a].n} au verset ${S.v[H.free.b].n}, d'un seul tenant.`;
+  if (H.phase === 4) return `Verset ${V.n} appris ✓ (${H.n} récitations). Passe au suivant : l'enchaînement reprendra tout ce que tu as appris.`;
+  if (H.phase === 0) return "Rappel : réciter de mémoire ce que tu as appris un autre jour, avant d'ajouter du nouveau. C'est ce qui ancre le plus.";
+  if (H.phase === 1) return "Écoute, puis récite avec le texte sous les yeux. Regarde bien les madds en couleur : un madd raté ajoute une lecture.";
+  if (H.phase === 2) return "Texte caché : récite de mémoire. Il faut réussir sans oubli ; un raté en ajoute une, après une nouvelle écoute. Bloqué ? Touche un mot caché (cette fois-là ne compte pas).";
+  return `Enchaîne de mémoire du verset ${S.v[H.c0].n} au ${V.n}, d'un seul tenant : c'est comme ça que les versets se relient.`;
 }
+const lvDots = (n, of) => "●".repeat(Math.min(n, of)) + "○".repeat(Math.max(0, of - n));
 function learnBar() {
   const b = $("hifzBar"); b.hidden = false; b.textContent = ""; b.classList.add("lv");
-  const V = S.v[H.from], o = lvGet(), cut = lvCut(H.goal);
+  const V = S.v[H.from], o = lvGet(), p = H.plan;
   const top = el("div", "hb-top");
   top.appendChild(el("b", null, `Apprendre · verset ${V.n}`));
   const x = el("button", "lv-x", "Terminer"); x.onclick = lvExit; top.appendChild(x);
   b.appendChild(top);
   const pr = el("div", "lv-prog");
-  const rg = el("button", "lv-ring" + (H.n >= H.goal ? " full" : "")); rg.style.setProperty("--p", Math.min(100, Math.round(100 * H.n / H.goal)));
-  rg.appendChild(el("b", null, String(H.n))); rg.appendChild(el("span", null, "/ " + H.goal)); rg.title = "Compter une récitation faite sans le micro";
-  rg.onclick = () => { if (confirm("Ajouter une récitation au compteur (faite sans le micro) ?")) lvCount1(); };
+  const tot = H.need0 + p.read + p.mem + p.chain, done = Math.min(H.n0, H.need0) + Math.min(H.nr, p.read) + Math.min(H.nm, p.mem) + Math.min(H.nc, p.chain);
+  const rg = el("button", "lv-ring" + (H.phase === 4 ? " full" : "")); rg.style.setProperty("--p", Math.min(100, Math.round(100 * done / Math.max(1, tot))));
+  rg.appendChild(el("b", null, String(done))); rg.appendChild(el("span", null, "/ " + tot)); rg.title = "Compter une récitation réussie faite sans le micro";
+  rg.onclick = () => { if (H.phase < 4 && confirm("Compter une récitation réussie faite sans le micro ?")) lvSuccess(true); };
   pr.appendChild(rg);
   const ph = el("div", "lv-phases");
-  [["Écoute et répète", "texte sous les yeux"], ["De mémoire", "texte caché"], ["Relie", H.from > 0 ? `en partant du verset ${S.v[H.from - 1].n}` : "de mémoire"]].forEach(([t, sub], i) => {
-    const d = el("div", "lv-ph" + (H.n >= H.goal || H.phase > i + 1 ? " done" : H.phase === i + 1 ? " on" : ""));
-    d.appendChild(el("b", null, `${cut[i] + 1}–${cut[i + 1]} · ${t}`)); d.appendChild(el("span", null, sub)); ph.appendChild(d);
+  const rows = [];
+  if (H.need0) rows.push([0, "Rappel", `v. ${S.v[H.c0].n}–${S.v[H.from - 1].n} de mémoire`, H.n0, H.need0]);
+  rows.push([1, "Écoute et lis", "texte sous les yeux", H.nr, p.read]);
+  rows.push([2, "De mémoire", "réussies sans oubli", H.nm, p.mem]);
+  if (p.chain) rows.push([3, "Enchaîne", `v. ${S.v[H.c0].n}–${V.n} d'un seul tenant`, H.nc, p.chain]);
+  rows.forEach(([k, t, sub, n, of]) => {
+    const d = el("div", "lv-ph" + (H.phase > k ? " done" : H.phase === k ? " on" : ""));
+    const hb = el("b", null, t + " "); hb.appendChild(el("span", "lv-dots", lvDots(n, of))); d.appendChild(hb);
+    d.appendChild(el("span", null, sub)); ph.appendChild(d);
   });
   pr.appendChild(ph); b.appendChild(pr);
+  // pourquoi ce nombre
+  const lvl = p.d < 1.6 ? "court et simple" : p.d < 2.3 ? "moyen" : "difficile";
+  const why = [`${p.nw} mots`]; if (p.maddL) why.push(`${p.maddL} madd${p.maddL > 1 ? "s" : ""} long${p.maddL > 1 ? "s" : ""}`); if (p.fails) why.push(`raté ${p.fails} fois avant`);
+  const extra = (p.read - p.read0) + (p.mem - p.mem0) + (p.chain - p.chain0);
+  b.appendChild(el("p", "lv-why", `Verset ${lvl} (${why.join(", ")})${extra > 0 ? ` · +${extra} pour les fautes d'aujourd'hui` : ""}`));
+  // la correction de la dernière récitation, bien visible
+  lvFeedback(b);
   // le sens : traduction du verset et mot à mot (seulement quand le texte est visible)
-  if (H.phase === 1 || H.n >= H.goal) {
+  if (H.step === 1 && !H.free) {
     const sn = el("div", "lv-sense"), fr = el("p", "lv-fr", "…"); sn.appendChild(fr);
     loadFr(+V.k.slice(0, 3)).then(d => { const t = d && d.find(z => z.n === V.n); fr.textContent = t ? "« " + frText(t.t) + " »" : ""; });
     sn.appendChild(wordChips(V, H.from));
@@ -2070,40 +2163,78 @@ function learnBar() {
   });
   b.appendChild(rc);
   const acts = el("div", "acts");
-  if (H.n >= H.goal) {
+  if (H.phase === 4) {
     const nx = el("button", "btn primary", H.from < S.v.length - 1 ? `Verset ${S.v[H.from + 1].n} ›` : "Sourate finie ✓"); nx.disabled = H.from >= S.v.length - 1; nx.onclick = () => lvGoto(H.from + 1); acts.appendChild(nx);
-    const c0 = lvChainStart();
+    const c0 = lvChainStart(H.from);
     if (c0 < H.from) { const ch = el("button", "btn", `Tout réciter (v. ${S.v[c0].n}–${V.n})`); ch.onclick = () => lvChain(c0); acts.appendChild(ch); }
-    const more = el("button", "btn", "Encore"); more.onclick = () => { H.goal = H.n + Math.round(lvGet().goal / 3); H.phase = 0; lvApplyPhase(); learnBar(); }; acts.appendChild(more);
+    const more = el("button", "btn", "Réviser"); more.onclick = () => { H.plan.mem = H.nm + 2; H.plan.chain = H.nc + (H.c0 < H.from ? 1 : 0); lvApplyPhase(); resetRange(); markRange(); learnBar(); }; acts.appendChild(more);
   } else {
     const auto = el("button", "btn primary", H.auto ? "⏸ Pause" : "▶ Enchaîner"); auto.onclick = () => H.auto ? lvPause() : lvLoop(); acts.appendChild(auto);
-    const lis = el("button", "btn", "Écouter"); lis.onclick = () => { H.auto = false; playFrom(H.link, { rec: lvNextRec(), to: H.from }); }; acts.appendChild(lis);
+    const lis = el("button", "btn", "Écouter"); lis.onclick = () => { H.auto = false; playFrom(H.link, { rec: lvNextRec(), to: H.chainTo }); }; acts.appendChild(lis);
+    if (H.phase === 0) { const sk = el("button", "btn", "Passer le rappel"); sk.onclick = () => { H.need0 = 0; lvApplyPhase(); resetRange(); markRange(); learnBar(); setStatus(lvStartMsg()); }; acts.appendChild(sk); }
     const pv = el("button", "btn", "‹"); pv.title = "Verset précédent"; pv.disabled = H.from === 0; pv.onclick = () => lvGoto(H.from - 1);
     const nx = el("button", "btn", "›"); nx.title = "Verset suivant"; nx.disabled = H.from >= S.v.length - 1; nx.onclick = () => lvGoto(H.from + 1);
     acts.append(pv, nx);
   }
   b.appendChild(acts);
   b.appendChild(el("p", "hb-text", lvTip()));
-  // réglages : objectif, exigence
-  const set = el("details", "lv-set"); set.appendChild(el("summary", null, `Objectif ${o.goal} récitations par verset${o.strict ? " · exigeant" : ""}`));
+  // réglages : rythme, exigence
+  const set = el("details", "lv-set"); set.appendChild(el("summary", null, `Rythme ${(LV_PACE.find(z => z[0] === o.pace) || LV_PACE[1])[1].toLowerCase()}${o.strict ? " · exigeant" : ""} · comment c'est calculé`));
   const sg = el("div", "seg");
-  [10, 20, 30, 40].forEach(g => { const bt = el("button", g === o.goal ? "on" : null, String(g)); bt.onclick = () => { const q = lvGet(); q.goal = g; lvSet(q); H.goal = Math.max(g, H.goal === o.goal ? g : H.goal); H.phase = 0; lvApplyPhase(); markRange(); learnBar(); }; sg.appendChild(bt); });
+  LV_PACE.forEach(([k, lab]) => { const bt = el("button", k === o.pace ? "on" : null, lab); bt.onclick = () => { const q = lvGet(); q.pace = k; lvSet(q); const keep = { nr: H.nr, nm: H.nm, nc: H.nc }; const np = lvPlan(H.from); np.chain = H.plan.chain; np.chain0 = H.plan.chain0; H.plan = np; Object.assign(H, keep); lvApplyPhase(); markRange(); learnBar(); }; sg.appendChild(bt); });
   set.appendChild(sg);
+  set.appendChild(el("p", "lv-how", "Le nombre de répétitions dépend du verset : sa longueur, ses madds longs et chaddas, et les fois où tu as buté dessus. De mémoire, ce n'est pas un nombre de répétitions qu'il faut atteindre mais un nombre de récitations réussies : chaque raté en ajoute une. Ensuite tu enchaînes avec les versets déjà appris (1, puis 1-2, puis 1-2-3…), et un autre jour tu commences par les réciter de mémoire avant d'en apprendre un nouveau. En mode apprentissage, la durée des madds est jugée plus finement qu'en récitation libre."));
   const lab = el("label", "lv-strict"); const cb = el("input"); cb.type = "checkbox"; cb.checked = !!o.strict; cb.onchange = () => { const q = lvGet(); q.strict = cb.checked; lvSet(q); learnBar(); };
   lab.append(cb, document.createTextNode(" Exigeant : ne compter que les récitations sans aucune faute (tajwid et prononciation compris)")); set.appendChild(lab);
   b.appendChild(set);
   $("pages").classList.toggle("masked", H.step === 2);
 }
-// début du passage déjà appris juste avant ce verset (pour tout réciter d'un coup)
-function lvChainStart() { const o = lvGet(), m = o.s[S.id] || {}; let j = H.from; while (j > 0 && (m[S.v[j - 1].n] || 0) >= Math.min(o.goal, 10)) j--; return j; }
+// « À corriger » : les fautes de la dernière récitation, en gros, avec l'écoute récitateur puis toi
+// (copie prise au moment du jugement : le passage à l'étape suivante efface les marques du texte)
+function lvSnap(a, b) { const list = []; for (let vi = a; vi <= b; vi++) { const r = results[vi]; if (r) r.items.filter(it => isBad(it) && !isCont(it)).forEach(it => list.push({ vi, it, r })); } return { a, b, list }; }
+function lvFeedback(b) {
+  const fb = H.fb; if (!fb || !fb.list.length) return;
+  const list = fb.list;
+  const box = el("div", "lv-fb");
+  box.appendChild(el("b", "lv-fb-h", `À corriger (${list.length})`));
+  list.slice(0, 4).forEach(({ vi, it, r }) => {
+    const row = el("div", "lv-fb-r c-" + catOf(it));
+    const w = el("bdi", "lv-fb-w", wordText(vi, it.w)); w.dir = "rtl";
+    const t = el("div", "lv-fb-t"); t.appendChild(el("b", null, headline(it) + (fb.b > fb.a ? ` · v. ${S.v[vi].n}` : ""))); t.appendChild(el("span", null, verdictLine(it)));
+    row.append(w, t);
+    const madd = !it.asr && it.kind !== "diff" && r.refBuf && r.usrBuf;
+    const bt = el("button", "lv-fb-play", madd ? "▶" : "›"); bt.title = madd ? "Écouter : le récitateur, puis toi" : "Voir le détail";
+    const detail = () => { if (results[vi] === r) openWord(vi, it.w); else { const body = openSheet(`Verset ${S.v[vi].n}`); body.appendChild(card(vi, it, 1, r)); } };
+    bt.onclick = e => { e.stopPropagation(); if (madd) playBoth(it, r); else detail(); };
+    row.onclick = detail;
+    row.appendChild(bt); box.appendChild(row);
+  });
+  if (list.length > 4) { const m = el("button", "lerr more", `+${list.length - 4} · tout voir`); m.onclick = () => openVerse(list[4].vi); box.appendChild(m); }
+  b.appendChild(box);
+}
 function lvChain(c0) {
-  stopAll(); H.chain = { c0, from: H.from }; H.link = c0; H.step = 2; resetRange(); markRange(); $("pages").classList.add("masked");
+  stopAll(); H.free = { a: c0, b: H.from }; H.link = c0; H.chainTo = H.from; H.step = 2; resetRange(); markRange(); $("pages").classList.add("masked"); learnBar();
   setStatus(`De mémoire : récite du verset ${S.v[c0].n} au verset ${S.v[H.from].n}, d'un seul tenant.`, "ok");
   H.repT0 = Date.now(); H.hints = new Set(); H.peeked = false; cur = c0; startRec();
 }
-function lvCount1() { H.n = lvAdd(S.id, S.v[H.from].n, 1); const ch = lvApplyPhase(); markRange(); learnBar(); setStatus(ch ? lvPhaseMsg() : `Compté : ${H.n}/${H.goal}.`, "ok"); }
-function lvPhaseMsg() { return H.phase === 2 ? `${H.n}/${H.goal} ✓ — maintenant de mémoire : le texte est caché.` : H.phase === 3 ? `${H.n}/${H.goal} ✓ — maintenant on relie : commence au verset d'avant.` : `${H.n}/${H.goal} ✓`; }
-function lvManual() { H.repT0 = Date.now(); H.hints = new Set(); H.peeked = false; cur = H.link; startRec(); }
+// une récitation réussie dans la phase en cours
+function lvSuccess(manual) {
+  const ph = H.phase, sid = S.id;
+  if (ph === 0) { H.n0++; const o = lvGet(); o.rap[sid] = dstr(); lvSet(o); for (let vi = H.c0; vi < H.from; vi++) lvAdd(sid, S.v[vi].n, 1); }
+  else if (ph === 3) { H.nc++; for (let vi = H.c0; vi <= H.from; vi++) H.n = lvAdd(sid, S.v[vi].n, 1); const o = lvGet(); o.rap[sid] = dstr(); lvSet(o); }
+  else { if (ph === 1) H.nr++; else H.nm++; H.n = lvAdd(sid, S.v[H.from].n, 1); }
+  const ch = lvApplyPhase();
+  if (H.phase < 4) lvSave();
+  if (ch) { resetRange(); markRange(); }
+  if (manual) { learnBar(); setStatus(ch ? lvPhaseMsg() : "Compté ✓", "ok"); }
+  return ch;
+}
+function lvPhaseMsg() {
+  return H.phase === 1 ? `Rappel réussi ✓ — maintenant le verset ${S.v[H.from].n} : écoute, puis lis.`
+    : H.phase === 2 ? "Lectures faites ✓ — maintenant de mémoire : le texte est caché."
+    : H.phase === 3 ? `Appris de mémoire ✓ — maintenant enchaîne du verset ${S.v[H.c0].n} au ${S.v[H.from].n}.`
+    : `Verset ${S.v[H.from].n} appris ✓`;
+}
 function lvPause() { if (!H) return; H.auto = false; stopAll(); learnBar(); setStatus("En pause. « Enchaîner » pour reprendre."); }
 // une récitation (le micro s'ouvre, Rihal suit le verset et s'arrête à la fin) ; résout { counted } ou null
 function lvRep() {
@@ -2111,7 +2242,7 @@ function lvRep() {
     const my = H; H.wait = res; H.repT0 = Date.now(); H.hints = new Set(); H.peeked = false; cur = H.link;
     await startRec();
     if (!rec) { if (H === my) H.wait = null; res(null); return; }
-    setStatus(H.phase === 1 ? `À toi : récite le verset ${S.v[H.from].n}.` : H.link < H.from ? `De mémoire : verset ${S.v[H.link].n} puis ${S.v[H.from].n}.` : `De mémoire : verset ${S.v[H.from].n}.`);
+    setStatus(H.phase === 1 ? `À toi : récite le verset ${S.v[H.from].n}.` : H.link < H.chainTo ? `De mémoire : du verset ${S.v[H.link].n} au ${S.v[H.chainTo].n}.` : `De mémoire : verset ${S.v[H.from].n}.`);
     // il a fini de parler (3 s de silence après sa voix) : la récitation est finie, même si le suivi n'a pas vu la fin ;
     // personne ne récite : pause au bout de 15 s
     const t0p = performance.now();
@@ -2125,25 +2256,31 @@ function lvRep() {
 }
 async function lvLoop() {
   if (!H || H.mode !== "verset") return;
-  const my = H; H.auto = true; learnBar();
-  while (H === my && H.auto && H.n < H.goal) {
+  const my = H; H.auto = true; H.free = null; learnBar();
+  while (H === my && H.auto) {
+    if (H.phase === 4) {
+      // verset appris : on passe tout seul au suivant
+      if (H.from >= S.v.length - 1) { setStatus("Sourate apprise jusqu'au bout ✓", "ok"); break; }
+      await sleep(1500); if (H !== my || !H.auto) break;
+      lvGoto(H.from + 1, true); if (H.phase === 4) continue;
+    }
     if (H.phase === 1 || H.again) {
-      H.again = false;
-      const ok = await playFrom(H.link, { rec: lvNextRec(), to: H.from });
+      const [a, z] = H.againAt || [H.link, H.chainTo];
+      H.again = false; H.againAt = null;
+      const ok = await playFrom(a, { rec: lvNextRec(), to: z });
       if (!ok || H !== my || !H.auto) break;
       await sleep(350);
     }
     const r = await lvRep();
     if (!r || H !== my || !H.auto) break;
-    if (!r.counted && H.phase >= 2) H.again = true; // raté de mémoire : on réécoute avant de réessayer
-    await sleep(r.counted ? 900 : 1800);
+    await sleep(r.counted && !r.fix ? 900 : 2600); // (le temps de lire la correction)
   }
   if (H === my) { H.auto = false; learnBar(); }
 }
-// fin d'une récitation : on attend le jugement de la reconnaissance sur ce verset (5 s au plus), puis on compte
+// fin d'une récitation : on attend le jugement de la reconnaissance sur ces versets (5 s au plus), puis on compte
 function lvFinished() {
   const my = H, t0 = H.repT0 || 0;
-  const vs = []; for (let vi = Math.min(H.link, H.from); vi <= H.to; vi++) vs.push(vi);
+  const vs = []; for (let vi = Math.min(H.link, H.from); vi <= H.chainTo; vi++) vs.push(vi);
   let n = 0;
   const wait = () => {
     if (H !== my) return;
@@ -2153,46 +2290,63 @@ function lvFinished() {
   };
   wait();
 }
+const lvMaddBad = r => r ? r.items.filter(it => !it.asr && (it.kind === "court" || it.kind === "long") && !isCont(it)).length : 0;
 function lvEvaluate() {
   const o = lvGet(), memoIn = vi => { const r = results[vi]; return !!r && r.items.some(it => isMemo(it) && !isCont(it)); };
-  if (H.chain) { // tout le passage d'un coup
-    const { c0, from } = H.chain; H.chain = null;
-    let bad = [], miss = [];
-    for (let vi = c0; vi <= from; vi++) { const r = results[vi]; if (!r || (r.stub && !r.asrOnly)) miss.push(S.v[vi].n); else if (memoIn(vi)) bad.push(S.v[vi].n); }
-    lvApplyPhase(); markRange(); learnBar();
-    setStatus(miss.length ? `Passage incomplet : versets ${miss.join(", ")} pas entendus.` : bad.length ? `Oublis ou mélanges aux versets ${bad.join(", ")} : touche les mots en rouge.` : `Versets ${S.v[c0].n} à ${S.v[from].n} récités sans oubli ✓`, miss.length || bad.length ? "court" : "ok");
-    if (H.wait) { const w = H.wait; H.wait = null; w({ counted: !miss.length && !bad.length }); }
+  const peek = H.step === 2 && (H.hints.size > 0 || H.peeked);
+  const finish = (counted, fix) => { learnBar(); if (H.wait) { const w = H.wait; H.wait = null; w({ counted, fix }); } };
+  if (H.free || H.phase === 0 || H.phase === 3) { // plusieurs versets d'un seul tenant
+    const a = H.free ? H.free.a : H.link, z = H.free ? H.free.b : H.chainTo, free = !!H.free;
+    H.free = null; H.fb = lvSnap(a, z);
+    let bad = [], miss = [], madd = 0;
+    for (let vi = a; vi <= z; vi++) { const r = results[vi]; if (!r || (r.stub && !r.asrOnly)) miss.push(vi); else { if (memoIn(vi)) bad.push(vi); madd += lvMaddBad(r); } }
+    const counted = !miss.length && !bad.length && !peek;
+    if (free) { lvApplyPhase(); markRange(); }
+    else if (counted) { const ch = lvSuccess(); setStatus(ch ? lvPhaseMsg() : `Enchaînement réussi ✓${madd ? ` — ${madd} madd${madd > 1 ? "s" : ""} à corriger, regarde ci-dessous` : ""}`, "ok"); }
+    else {
+      bad.forEach(vi => lvFail(S.id, S.v[vi].n));
+      if (H.phase === 3) H.plan.chain = Math.min(H.plan.chain + 1, H.plan.chain0 + 2);
+      const first = bad.length ? bad[0] : miss.length ? miss[0] : a;
+      H.again = true; H.againAt = [first, first]; lvSave();
+    }
+    if (free || !counted) setStatus(miss.length ? `Passage incomplet : verset${miss.length > 1 ? "s" : ""} ${miss.map(vi => S.v[vi].n).join(", ")} pas entendu${miss.length > 1 ? "s" : ""}.` : bad.length ? `Oubli ou mélange au verset ${bad.map(vi => S.v[vi].n).join(", ")} : regarde ci-dessous, on le réécoute.` : peek ? "Pas compté : tu as regardé un mot caché." : `Versets ${S.v[a].n} à ${S.v[z].n} récités sans oubli ✓`, counted ? "ok" : "court");
+    finish(counted, madd > 0);
     return;
   }
   const vi = H.from, r = results[vi];
+  H.fb = lvSnap(vi, vi);
   const done = !!r && (!r.stub || r.asrOnly);
-  const linkOk = H.link === H.from || (results[H.link] && !memoIn(H.link));
-  const memo = memoIn(vi) || !linkOk;
+  const memo = memoIn(vi);
+  const madd = lvMaddBad(r);
   const other = r ? r.items.filter(it => isBad(it) && !isMemo(it) && !isCont(it)).length : 0;
-  const peek = H.step === 2 && (H.hints.size > 0 || H.peeked);
   const counted = done && !memo && !peek && !(o.strict && other);
   if (counted) {
-    H.n = lvAdd(S.id, S.v[vi].n, 1);
-    const ch = lvApplyPhase(); if (ch) { resetRange(); markRange(); }
-    setStatus(H.n >= H.goal ? `Verset ${S.v[vi].n} appris : ${H.n} récitations ✓` : ch ? lvPhaseMsg() : `${H.n}/${H.goal} ✓${other ? ` — ${other} petite${other > 1 ? "s" : ""} correction${other > 1 ? "s" : ""} en couleur (touche le mot)` : ""}`, "ok");
+    const ph = H.phase;
+    // lecture : un madd raté ajoute une lecture (3 au plus), et on réécoute le récitateur avant
+    if (ph === 1 && madd) { H.plan.read = Math.min(H.plan.read + 1, H.plan.read0 + 3); H.again = true; }
+    if (ph === 2 && madd) H.again = true;
+    const ch = lvSuccess();
+    setStatus(H.phase === 4 ? lvPhaseMsg() : ch ? lvPhaseMsg() : madd ? `Compté, mais ${madd} madd${madd > 1 ? "s" : ""} à corriger : écoute ci-dessous${ph === 1 ? ", une lecture de plus" : ""}.` : other ? `Compté ✓ — ${other} petite${other > 1 ? "s" : ""} correction${other > 1 ? "s" : ""} ci-dessous.` : "Compté ✓", madd || other ? "court" : "ok");
   } else {
-    setStatus(!done ? "Pas compté : je n'ai pas entendu le verset en entier." : memo ? (linkOk ? "Pas compté : un mot oublié, changé ou mélangé. Regarde le mot en rouge, puis recommence." : `Pas compté : le verset ${S.v[H.link].n} (pour relier) n'était pas juste.`) : peek ? "Pas compté : tu as regardé un mot caché. Recommence de mémoire." : `Pas compté (exigeant) : ${other} correction${other > 1 ? "s" : ""} de tajwid ou de prononciation, en couleur.`, "court");
+    if (done && memo) { lvFail(S.id, S.v[vi].n); if (H.phase === 2) H.plan.mem = Math.min(H.plan.mem + 1, H.plan.mem0 + 3); }
+    if (H.phase === 2 || memo) H.again = true; // raté : on réécoute avant de réessayer
+    lvSave();
+    setStatus(!done ? "Pas compté : je n'ai pas entendu le verset en entier." : memo ? `Pas compté : un mot oublié, changé ou mélangé${H.phase === 2 ? " (une réussie de plus à faire)" : ""}. Regarde ci-dessous, on réécoute.` : peek ? "Pas compté : tu as regardé un mot caché. Recommence de mémoire." : `Pas compté (exigeant) : ${other} correction${other > 1 ? "s" : ""} de tajwid ou de prononciation, ci-dessous.`, "court");
   }
-  learnBar();
-  if (H.wait) { const w = H.wait; H.wait = null; w({ counted }); }
+  finish(counted, madd > 0 || other > 0);
 }
 
 // carte « Apprendre verset par verset » de l'onglet Mémoriser
 function lvGo(sid, a) { pendingL = { s: sid, a }; if (location.hash === "#s" + sid) openSurah(sid); else location.hash = "s" + sid; }
-function lvNextOf(sid) { const o = lvGet(), m = o.s[sid] || {}, n = COUNTS[sid - 1] || 1; for (let a = 1; a <= n; a++) if ((m[a] || 0) < o.goal) return a; return n; }
+function lvNextOf(sid) { const o = lvGet(), m = o.ok[sid] || {}, n = COUNTS[sid - 1] || 1; for (let a = 1; a <= n; a++) if (!m[a]) return a; return n; }
 function lvCard(v) {
   const o = lvGet();
   const box = el("div", "lv-card");
-  const hd = el("div", "lv-card-h"); const t = el("div"); t.appendChild(el("b", null, "Apprendre verset par verset")); t.appendChild(el("span", null, `Écoute de bons récitateurs, répète, puis de mémoire : ${o.goal} récitations par verset, comptées par Rihal.`)); hd.appendChild(t);
-  hd.appendChild(el("span", "lv-card-ico", "×" + o.goal)); box.appendChild(hd);
-  const sids = Object.keys(o.s).map(Number).filter(sid => Object.values(o.s[sid] || {}).some(n => n > 0));
+  const hd = el("div", "lv-card-h"); const t = el("div"); t.appendChild(el("b", null, "Apprendre verset par verset")); t.appendChild(el("span", null, "Écoute, lis, puis de mémoire jusqu'à réussir, et enchaîne avec les versets d'avant. Le nombre de répétitions s'adapte à chaque verset.")); hd.appendChild(t);
+  hd.appendChild(el("span", "lv-card-ico", "1·2·3")); box.appendChild(hd);
+  const sids = [...new Set([...Object.keys(o.s), ...Object.keys(o.ok)])].map(Number).filter(sid => Object.values(o.s[sid] || {}).some(n => n > 0) || Object.keys(o.ok[sid] || {}).length);
   sids.sort((a, b) => a - b).forEach(sid => {
-    const n = COUNTS[sid - 1] || 1, m = o.s[sid] || {}, done = Object.keys(m).filter(a => m[a] >= o.goal).length, nx = lvNextOf(sid);
+    const n = COUNTS[sid - 1] || 1, done = Object.keys(o.ok[sid] || {}).length, nx = lvNextOf(sid);
     const r = el("button", "lv-row"); const l = el("span", "c-main"); l.appendChild(el("b", null, surName(sid))); l.appendChild(el("span", null, done >= n ? "Tous les versets appris ✓" : `${done}/${n} versets appris · prochain : verset ${nx}`)); r.appendChild(l);
     const bar = el("span", "lv-mini"); const f = el("i"); f.style.width = Math.round(100 * done / n) + "%"; bar.appendChild(f); r.appendChild(bar);
     r.onclick = () => lvGo(sid, nx); box.appendChild(r);

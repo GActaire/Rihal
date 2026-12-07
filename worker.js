@@ -1,5 +1,5 @@
 // Rihal — tout le calcul en arrière-plan : l'écran reste fluide.
-importScripts("engine.js?v=20");
+importScripts("engine.js?v=21");
 const E = self.MiroirEngine, SR = E.SR;
 const refs = new Map(); // "récitateur|verset" -> référence préparée
 let S = null;           // séance d'enregistrement en cours
@@ -106,7 +106,7 @@ self.onmessage = e => {
       SC = null;
       S = {
         keys: m.keys, extra: m.extra || [], i: m.i, from: 0, rate: m.rate, rs: sc ? sc.rs : resampler(m.rate),
-        profile: m.calib ? null : m.profile, bias: m.calib ? null : m.bias, calib: !!m.calib,
+        profile: m.calib ? null : m.profile, bias: m.calib ? null : m.bias, calib: !!m.calib, strict: !!m.strictMadd && !m.calib,
         u16: [], native: [], tracker: null, samplesIn: 0, nearEnd: 0, located: !m.locate,
         lastPos: 0, voicedAt: 0, relockAt: 0,
         silence: m.calib ? { buf: [], need: 3 * SR, got: 0 } : null, silStats: null,
@@ -493,11 +493,11 @@ function analyzeSeg(i, u16, from) {
     try {
       let x = u16, uOff = 0;
       if (!from) { const cut = E.lastStart(ref, u16); if (cut > 0) { x = u16.subarray(cut); uOff = cut / SR; } }
-      let res = E.analyzeFull(ref, x, S.bias, from);
+      let res = E.analyzeFull(ref, x, S.bias, from, S.strict);
       if (!res.empty) {
         const raws = res.items.filter(x => x.raw > 0.15 && x.raw < 4);
-        const others = from ? [] : (S.extra[i] || []).filter(k => refs.get(k)).map(k => Object.assign(E.analyzeFull(refs.get(k), x, S.bias, 0), { key: k })).filter(r => !r.empty);
-        res = E.combine(res, others);
+        const others = from ? [] : (S.extra[i] || []).filter(k => refs.get(k)).map(k => Object.assign(E.analyzeFull(refs.get(k), x, S.bias, 0, S.strict), { key: k })).filter(r => !r.empty);
+        res = E.combine(res, others, S.strict);
         const flagged = new Set(res.items.filter(x => x.kind === "court" || x.kind === "long").map(x => x.w));
         res.items = res.items.filter(x => !(x.kind === "diff" && flagged.has(x.w)));
         res.uOff = uOff; // l'enregistrement complet commence avant (faux départ coupé) : décalage pour l'écoute
