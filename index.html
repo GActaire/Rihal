@@ -620,6 +620,57 @@ details.more[open]{display:flex;flex-direction:column;gap:10px}
 .ip-opts{display:flex;flex-wrap:wrap;gap:8px}
 .fc-img.sm.n1{font-size:44px}.fc-img.sm.n2{font-size:34px}.fc-img.sm.n3{font-size:26px}.fc-img.sm.n5{font-size:16px}.fc-img.sm svg{width:52px;height:52px}
 .tab-badge{position:absolute;top:0;left:calc(50% + 7px);min-width:18px;height:18px;padding:0 5px;border-radius:999px;background:#ff3b30;color:#fff;font:700 11px/18px var(--f-ui);text-align:center;box-shadow:0 0 0 2px var(--bar)}
+/* exercices écrits */
+.ex .ex-body{flex:1;min-height:0;max-width:640px;width:100%;margin:10px auto 0;display:flex;flex-direction:column;gap:10px;overflow:auto}
+.ex-card{background:var(--surface);border-radius:20px;box-shadow:var(--shadow);padding:16px;display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center}
+.ex-type{font:700 12.5px var(--f-ui);color:var(--accent);text-transform:uppercase;letter-spacing:.06em}
+.ex-fr{font-size:22px;font-weight:700;color:var(--ink)}
+.ex-hint{font-size:14px;color:var(--muted)}
+.ex-word{font-family:var(--f-ar);font-size:40px;line-height:1.5;color:var(--ink)}
+.ex-word.sm{font-size:28px}
+.ex-ctx{font-family:var(--f-ar);font-size:30px;line-height:1.8;color:var(--ink)}
+.ex-gap{display:inline-block;border-bottom:3px solid var(--accent);margin:0 6px;min-width:70px}
+.ex-pill{background:var(--accent);color:#fff;border-radius:999px;padding:6px 14px;font:700 14px var(--f-ui)}
+.ex-say{width:84px;height:84px;border-radius:50%;border:0;background:var(--accent);color:#fff;font-size:36px;cursor:pointer}
+.ex .fc-img.ph{width:min(60vw,240px)}
+.ex .fc-img.n1{font-size:84px}.ex .fc-img.n2{font-size:64px}.ex .fc-img.n3{font-size:48px}.ex .fc-img.n5{font-size:32px}.ex .fc-img svg{width:110px;height:110px}
+.ex-in{width:100%;border:2px solid var(--line);border-radius:14px;background:var(--surface);color:var(--ink);font-family:var(--f-ar);font-size:30px;line-height:1.6;padding:6px 14px;resize:none;text-align:right;flex:none}
+.ex-in:focus{outline:none;border-color:var(--accent)}
+.ex-acts{display:flex;gap:8px;align-items:center;flex:none}
+.ex-acts .btn{flex:1;font-size:14px;padding:11px 8px}
+.ex-acts .ex-kbt{flex:none;margin:0;padding:8px 4px;font-size:13px}
+.ex-acts.end{padding-bottom:6px}
+.ex-kb{display:flex;flex-direction:column;gap:5px;flex:none;padding-bottom:2px;margin-top:auto}
+.kb-row{display:flex;gap:4px;justify-content:center}
+.kb-k{flex:1;min-width:0;max-width:56px;height:44px;border:0;border-radius:8px;background:var(--surface);color:var(--ink);font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans Arabic",sans-serif;font-size:21px;line-height:1;display:grid;place-items:center;box-shadow:0 1px 0 rgba(0,0,0,.18);cursor:pointer;padding:0;touch-action:manipulation}
+.kb-k:active{background:var(--fill)}
+.kb-row.marks .kb-k{height:40px;font-size:26px;background:var(--fill)}
+.kb-k.sp{flex:4;max-width:none;font:600 14px var(--f-ui)}
+.kb-k.bk{flex:1.6;max-width:none;font-size:20px}
+.ex-res{display:flex;flex-direction:column;gap:10px}
+.ex-score{background:var(--surface);border-radius:20px;padding:16px;text-align:center;display:flex;flex-direction:column;gap:4px}
+.ex-score b{font-size:34px;font-weight:800}
+.ex-score span{color:var(--muted);font-size:14px}
+.ex-item{background:var(--surface);border-radius:16px;padding:12px 14px;display:flex;flex-direction:column;gap:6px;border-left:5px solid var(--ok)}
+.ex-item.presque{border-left-color:#ff9500}.ex-item.faux{border-left-color:#ff3b30}
+.ex-it-top{display:flex;gap:10px;align-items:flex-start}
+.ex-ico{flex:none;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-weight:800;color:#fff;background:var(--ok)}
+.ex-item.presque .ex-ico{background:#ff9500}.ex-item.faux .ex-ico{background:#ff3b30}
+.ex-it-q{display:flex;flex-direction:column;gap:2px;min-width:0}
+.ex-it-q b{font-size:14px}.ex-it-q span{font-size:13.5px;color:var(--muted)}
+.ex-line{display:flex;align-items:baseline;gap:10px}
+.ex-l{flex:none;width:62px;font-size:12px;color:var(--faint);font-weight:600}
+.ex-ans{font-family:var(--f-ar);font-size:26px;line-height:1.7;color:var(--ink);flex:1}
+.ex-ans.tap{cursor:pointer}
+.x-bad,.x-extra{color:#ff3b30;text-decoration:underline wavy #ff3b30}
+.x-extra{text-decoration:line-through}
+.x-near,.x-vow{color:#e07800;text-decoration:underline dotted #e07800}
+.ex-ans.good .x-miss{color:var(--ok);font-weight:700;text-decoration:underline}
+.ex-ans.good .x-near,.ex-ans.good .x-vow{color:var(--ok);text-decoration:underline}
+.x-empty{color:var(--faint);font-size:15px;font-family:var(--f-ui)}
+.ex-note{font-size:13px;color:var(--muted)}
+.ex-ov{align-self:flex-start;border:0;background:var(--ok-soft);color:var(--ok);border-radius:999px;padding:6px 12px;font:700 13px var(--f-ui);cursor:pointer}
+.cell.off{opacity:.55}
 .ar-daily{background:var(--surface);border-radius:var(--r-lg);padding:16px;display:flex;flex-direction:column;gap:12px;margin-bottom:14px;border:2px solid transparent}
 .ar-daily.todo{border-color:var(--accent)}
 .ard-top{display:flex;align-items:center;gap:12px}
@@ -761,6 +812,7 @@ body.fc-on{overflow:hidden}
 <script src="ia.js?v=21"></script>
 <script src="data/medine.js?v=20"></script>
 <script src="data/images.js?v=1"></script>
-<script src="arabe.js?v=22"></script>
+<script src="arabe.js?v=23"></script>
+<script src="ecrit.js?v=1"></script>
 </body>
 </html>
