@@ -297,8 +297,14 @@ function renderHome() {
   const grid = $("grid"); grid.textContent = "";
   chapters.filter(c => !q || String(c.id) === q || norm(c.n).includes(nq) || norm(c.fr).includes(nq) || (c.a || "").includes(q)).forEach(c => grid.appendChild(tile(c)));
   if (!grid.children.length) grid.appendChild(el("p", "empty", "Aucune sourate ne correspond."));
-  const last = store.get("last", null), r = $("resume");
-  if (last && chapters[last.s - 1]) {
+  const last = store.get("last", null), r = $("resume"), lc = (store.get("lv", {}) || {}).cur;
+  if (lc && !lc.off && chapters[lc.s - 1]) { // apprentissage en cours : on y revient directement
+    const c = chapters[lc.s - 1];
+    r.hidden = false; r.textContent = "";
+    const t = el("span"); t.appendChild(el("span", "rs-k", "Reprendre l'apprentissage")); t.appendChild(el("b", null, `${c.n}, verset ${lc.a}`));
+    r.appendChild(t); r.appendChild(el("span", "ar-name", c.a || ""));
+    r.onclick = () => lvGo(c.id, lc.a);
+  } else if (last && chapters[last.s - 1]) {
     const c = chapters[last.s - 1];
     r.hidden = false; r.textContent = "";
     const t = el("span"); t.appendChild(el("span", "rs-k", "Reprendre")); t.appendChild(el("b", null, `${c.n}, verset ${last.v + 1}`));
@@ -367,6 +373,7 @@ async function openSurah(id, calib) {
   if (keep && rec) beginLocated();
   else if (pendingStart && !calibMode) { pendingStart = false; startRec(); }
   if (pendingL && pendingL.s === id && !calibMode && !H) { const a = pendingL.a; pendingL = null; startLearn(Math.max(0, Math.min(S.v.length - 1, a - 1))); }
+  else if (!calibMode && !H) { const lc = (store.get("lv", {}) || {}).cur; if (lc && !lc.off && lc.s === id) startLearn(Math.max(0, Math.min(S.v.length - 1, lc.a - 1))); } // appli quittée en plein apprentissage : on reprend
   $("learnBtn").classList.toggle("on", !!(H && H.mode === "verset")); $("learnBtn").disabled = calibMode || !!(H && H.mode !== "verset");
 }
 function updateRecChip() { $("recLbl").textContent = recInfo(settings().rec).short; }
@@ -2049,7 +2056,8 @@ function lvChainStart(vi) {
   }
   return j;
 }
-function lvSave() { const o = lvGet(); o.p = { s: S.id, a: S.v[H.from].n, nr: H.nr, nm: H.nm, nc: H.nc, n0: H.n0, read: H.plan.read, mem: H.plan.mem, chain: H.plan.chain }; lvSet(o); }
+// progression de chaque verset en cours (gardée sur l'appareil : on reprend là où on s'était arrêté, même après avoir quitté)
+function lvSave() { const o = lvGet(); o.pp = o.pp || {}; o.pp[S.id] = o.pp[S.id] || {}; o.pp[S.id][S.v[H.from].n] = { nr: H.nr, nm: H.nm, nc: H.nc, n0: H.n0, read: H.plan.read, mem: H.plan.mem, chain: H.plan.chain, d: dstr() }; delete o.p; lvSet(o); }
 // prépare le verset vi (plan, progression, rappel)
 function lvSetup(vi) {
   const o = lvGet(), V = S.v[vi], today = dstr();
@@ -2057,10 +2065,11 @@ function lvSetup(vi) {
   H.plan.chain = H.c0 < vi ? (vi - H.c0 >= 5 ? 1 : 2) : 0; H.plan.chain0 = H.plan.chain;
   H.nr = H.nm = H.nc = H.n0 = 0; H.need0 = 0; H.n = lvCount(S.id, V.n); H.phase = null; H.fb = null;
   H.listens = 0; H.hints = new Set(); H.again = false; H.againAt = null; H.free = null;
+  o.cur = { s: S.id, a: V.n, t: Date.now() }; lvSet(o);
   if (lvOk(S.id, V.n, o)) { H.nr = H.plan.read; H.nm = H.plan.mem; H.nc = H.plan.chain; }
   else {
-    const p = o.p;
-    if (p && p.s === S.id && p.a === V.n) { H.nr = p.nr || 0; H.nm = p.nm || 0; H.nc = p.nc || 0; H.n0 = p.n0 || 0; H.plan.read = Math.max(H.plan.read, p.read || 0); H.plan.mem = Math.max(H.plan.mem, p.mem || 0); H.plan.chain = Math.max(H.plan.chain, p.chain || 0); }
+    const p = ((o.pp || {})[S.id] || {})[V.n] || (o.p && o.p.s === S.id && o.p.a === V.n ? o.p : null);
+    if (p) { H.nr = p.nr || 0; H.nm = p.nm || 0; H.nc = p.nc || 0; H.n0 = p.n0 || 0; H.plan.read = Math.max(H.plan.read, p.read || 0); H.plan.mem = Math.max(H.plan.mem, p.mem || 0); H.plan.chain = Math.max(H.plan.chain, p.chain || 0); }
     // rappel : les versets d'avant ont été appris un autre jour, et on ne les a pas encore récités aujourd'hui
     const ok = o.ok[S.id] || {};
     if (H.c0 < vi && o.rap[S.id] !== today && !H.nr && !H.nm) {
@@ -2076,7 +2085,7 @@ function lvApplyPhase() {
   H.phase = ph; H.step = ph === 1 || ph === 4 ? 1 : 2;
   H.link = ph === 0 || ph === 3 ? H.c0 : H.from;
   H.chainTo = ph === 0 ? H.from - 1 : H.from;
-  if (ph === 4) { const o = lvGet(); if (!lvOk(S.id, S.v[H.from].n, o)) { o.ok[S.id] = o.ok[S.id] || {}; o.ok[S.id][S.v[H.from].n] = dstr(); if (o.p && o.p.s === S.id) delete o.p; lvSet(o); } }
+  if (ph === 4) { const o = lvGet(); if (!lvOk(S.id, S.v[H.from].n, o)) { o.ok[S.id] = o.ok[S.id] || {}; o.ok[S.id][S.v[H.from].n] = dstr(); if (o.pp && o.pp[S.id]) delete o.pp[S.id][S.v[H.from].n]; if (o.p && o.p.s === S.id) delete o.p; lvSet(o); } }
   return was != null && was !== ph;
 }
 function startLearn(vi) {
@@ -2094,6 +2103,7 @@ function lvStartMsg() {
 }
 function lvExit() {
   stopAll(); const vi = H ? H.from : cur;
+  { const o = lvGet(); if (o.cur) { o.cur.off = true; lvSet(o); } } // « Terminer » : on ne relance pas le mode tout seul (la reprise reste proposée)
   H = null; resetRange(); markRange(); hifzBar(); $("pages").classList.remove("masked"); $("learnBtn").classList.remove("on");
   for (let i = 0; i < results.length; i++) if (results[i]) markVerse(i);
   selectVerse(vi, false); setStatus("Touche le micro et récite : Rihal reconnaît le verset tout seul.");
@@ -2103,6 +2113,24 @@ function lvGoto(vi, keepAuto) {
   stopAll(); if (!keepAuto) H.auto = false;
   resetRange(); lvSetup(vi); resetRange(); markRange(); hifzBar(); selectVerse(H.link, true);
   setStatus(H.phase === 4 ? `Verset ${S.v[vi].n} déjà appris ✓.` : lvStartMsg());
+}
+// « je connais déjà les versets 1 à k » : ils comptent comme appris (pour l'enchaînement et le rappel)
+function lvKnow(sid, k) {
+  const o = lvGet(); o.ok[sid] = o.ok[sid] || {};
+  for (let a = 1; a <= k; a++) if (!o.ok[sid][a]) o.ok[sid][a] = "avant";
+  lvSet(o);
+}
+const lvKnownPrefix = sid => { const m = lvGet().ok[sid] || {}, n = COUNTS[sid - 1] || 1; let k = 0; while (k < n && m[k + 1]) k++; return k; };
+function lvWhere(sid) {
+  const n = COUNTS[sid - 1] || 1, body = openSheet(`${surName(sid)} : où t'en es ?`);
+  body.appendChild(el("p", "h-note", "Si tu connais déjà le début de la sourate, dis-le : Rihal commence après, et les versets que tu connais servent pour l'enchaînement et le rappel."));
+  const lab = el("label", "field"); lab.appendChild(el("span", null, "Je connais déjà"));
+  const sel = el("select"); const op0 = el("option", null, "Rien, je commence au verset 1"); op0.value = 0; sel.appendChild(op0);
+  for (let a = 1; a < n; a++) { const op = el("option", null, a === 1 ? "Le verset 1" : `Les versets 1 à ${a}`); op.value = a; sel.appendChild(op); }
+  sel.value = Math.min(n - 1, lvKnownPrefix(sid)); lab.appendChild(sel); body.appendChild(lab);
+  const go = el("button", "btn primary"); const upd = () => { go.textContent = `Commencer au verset ${+sel.value + 1}`; }; sel.onchange = upd; upd();
+  go.onclick = () => { const k = +sel.value; if (k) lvKnow(sid, k); closeSheet(); if (H && H.mode === "verset" && S && S.id === sid) lvGoto(k); else lvGo(sid, k + 1); };
+  body.appendChild(go);
 }
 function lvNextRec() { const o = lvGet(); const r = o.recs[(H.ri || 0) % o.recs.length]; H.ri = (H.ri || 0) + 1; return r; }
 function lvTip() {
@@ -2171,6 +2199,7 @@ function learnBar() {
   } else {
     const auto = el("button", "btn primary", H.auto ? "⏸ Pause" : "▶ Enchaîner"); auto.onclick = () => H.auto ? lvPause() : lvLoop(); acts.appendChild(auto);
     const lis = el("button", "btn", "Écouter"); lis.onclick = () => { H.auto = false; playFrom(H.link, { rec: lvNextRec(), to: H.chainTo }); }; acts.appendChild(lis);
+    if (H.from > 0 && !lvOk(S.id, S.v[H.from - 1].n, o) && H.phase === 1 && !H.nr) { const kn = el("button", "btn", `Je connais déjà v. 1–${S.v[H.from - 1].n}`); kn.onclick = () => { lvKnow(S.id, S.v[H.from - 1].n); lvGoto(H.from); setStatus(`Noté : versets 1 à ${S.v[H.from - 1].n} déjà connus ✓. ${lvStartMsg()}`, "ok"); }; acts.appendChild(kn); }
     if (H.phase === 0) { const sk = el("button", "btn", "Passer le rappel"); sk.onclick = () => { H.need0 = 0; lvApplyPhase(); resetRange(); markRange(); learnBar(); setStatus(lvStartMsg()); }; acts.appendChild(sk); }
     const pv = el("button", "btn", "‹"); pv.title = "Verset précédent"; pv.disabled = H.from === 0; pv.onclick = () => lvGoto(H.from - 1);
     const nx = el("button", "btn", "›"); nx.title = "Verset suivant"; nx.disabled = H.from >= S.v.length - 1; nx.onclick = () => lvGoto(H.from + 1);
@@ -2186,6 +2215,7 @@ function learnBar() {
   set.appendChild(el("p", "lv-how", "Le nombre de répétitions dépend du verset : sa longueur, ses madds longs et chaddas, et les fois où tu as buté dessus. De mémoire, ce n'est pas un nombre de répétitions qu'il faut atteindre mais un nombre de récitations réussies : chaque raté en ajoute une. Ensuite tu enchaînes avec les versets déjà appris (1, puis 1-2, puis 1-2-3…), et un autre jour tu commences par les réciter de mémoire avant d'en apprendre un nouveau. En mode apprentissage, la durée des madds est jugée plus finement qu'en récitation libre."));
   const lab = el("label", "lv-strict"); const cb = el("input"); cb.type = "checkbox"; cb.checked = !!o.strict; cb.onchange = () => { const q = lvGet(); q.strict = cb.checked; lvSet(q); learnBar(); };
   lab.append(cb, document.createTextNode(" Exigeant : ne compter que les récitations sans aucune faute (tajwid et prononciation compris)")); set.appendChild(lab);
+  const wh = el("button", "btn", "Où j'en suis dans cette sourate…"); wh.onclick = () => lvWhere(S.id); set.appendChild(wh);
   b.appendChild(set);
   $("pages").classList.toggle("masked", H.step === 2);
 }
@@ -2196,11 +2226,14 @@ function lvFeedback(b) {
   const fb = H.fb; if (!fb || !fb.list.length) return;
   const list = fb.list;
   const box = el("div", "lv-fb");
-  box.appendChild(el("b", "lv-fb-h", `À corriger (${list.length})`));
+  const hd = el("div", "lv-fb-hd"); hd.appendChild(el("b", "lv-fb-h", `À corriger (${list.length})`));
+  if (H.undo) { const u = el("button", "lv-fb-undo", "J'avais bien dit ✓ compte-la"); u.title = "Rihal s'est trompé : la récitation compte"; u.onclick = lvUndo; hd.appendChild(u); }
+  box.appendChild(hd);
   list.slice(0, 4).forEach(({ vi, it, r }) => {
     const row = el("div", "lv-fb-r c-" + catOf(it));
     const w = el("bdi", "lv-fb-w", wordText(vi, it.w)); w.dir = "rtl";
-    const t = el("div", "lv-fb-t"); t.appendChild(el("b", null, headline(it) + (fb.b > fb.a ? ` · v. ${S.v[vi].n}` : ""))); t.appendChild(el("span", null, verdictLine(it)));
+    const unsure = isMemo(it) && !lvMemoSure(it);
+    const t = el("div", "lv-fb-t"); t.appendChild(el("b", null, (unsure ? "À vérifier · " : "") + headline(it) + (fb.b > fb.a ? ` · v. ${S.v[vi].n}` : ""))); t.appendChild(el("span", null, unsure ? "Pas sûr que ce soit un oubli (une lettre proche ou une voyelle) : réécoute-toi, la récitation compte." : verdictLine(it)));
     row.append(w, t);
     const madd = !it.asr && it.kind !== "diff" && r.refBuf && r.usrBuf;
     const bt = el("button", "lv-fb-play", madd ? "▶" : "›"); bt.title = madd ? "Écouter : le récitateur, puis toi" : "Voir le détail";
@@ -2211,6 +2244,19 @@ function lvFeedback(b) {
   });
   if (list.length > 4) { const m = el("button", "lerr more", `+${list.length - 4} · tout voir`); m.onclick = () => openVerse(list[4].vi); box.appendChild(m); }
   b.appendChild(box);
+}
+// « J'avais bien dit » : la récitation refusée pour un oubli compte quand même (fausse alerte) ; on garde une trace
+function lvUndo() {
+  const u = H.undo; if (!u) return;
+  H.undo = null;
+  const o = lvGet(); o.f[S.id] = o.f[S.id] || {};
+  u.verses.forEach(a => { o.f[S.id][a] = Math.max(0, (o.f[S.id][a] || 0) - 1); });
+  o.fp = (o.fp || 0) + 1; lvSet(o);
+  if (u.mem) H.plan.mem--; if (u.chain) H.plan.chain--;
+  H.again = false; H.againAt = null;
+  if (H.fb) H.fb.list = H.fb.list.filter(x => !isMemo(x.it));
+  const ch = lvSuccess(true);
+  setStatus(ch ? lvPhaseMsg() : "Compté ✓ (fausse alerte notée)", "ok");
 }
 function lvChain(c0) {
   stopAll(); H.free = { a: c0, b: H.from }; H.link = c0; H.chainTo = H.from; H.step = 2; resetRange(); markRange(); $("pages").classList.add("masked"); learnBar();
@@ -2273,7 +2319,7 @@ async function lvLoop() {
     }
     const r = await lvRep();
     if (!r || H !== my || !H.auto) break;
-    await sleep(r.counted && !r.fix ? 900 : 2600); // (le temps de lire la correction)
+    await sleep(!r.counted ? 4000 : r.fix ? 2600 : 900); // (le temps de lire la correction, ou de dire « j'avais bien dit »)
   }
   if (H === my) { H.auto = false; learnBar(); }
 }
@@ -2285,26 +2331,52 @@ function lvFinished() {
   const wait = () => {
     if (H !== my) return;
     const pending = asrReady() && vs.some(vi => !(asrDiag[vi] && asrDiag[vi].t > t0));
-    if (pending && n++ < 25) { setTimeout(wait, 200); return; }
+    if (pending && n++ < 60) { setTimeout(wait, 200); return; } // (jusqu'à 12 s : sans son avis, le suivi au son seul se trompe plus souvent)
     lvEvaluate();
   };
   wait();
 }
+/* Faux « mot oublié » : en apprentissage, une récitation n'est refusée que si l'erreur de mémoire est sûre.
+   Sûr : mot oublié ou ajouté, début ou fin oubliés, ordre, passage d'un verset qui ressemble, un mot changé en un autre
+   (y compris le début du verset : « innalladhîna » au lieu de « walladhîna »).
+   Pas sûr (montré « à vérifier », mais la récitation compte) : une seule lettre proche à l'oreille (ق/ك, ع/ء, ح/ه, ص/س…)
+   ou seulement une voyelle, et l'alerte du seul suivi au son quand la reconnaissance n'a rien trouvé à redire. */
+const LV_STRONG = new Set(["oubli", "ajout", "ordre", "debut-oublie", "fin", "fin-oubliee", "mutashabih", "glisse", "verset-saute"]);
+const LV_CLOSE = ["قك", "عءأإآؤئ", "حه", "صس", "ضدظ", "طت", "ظذز", "ثسذ", "غخ", "زس"].map(g => new Set(g));
+const lvLet = x => (x || "").replace(/[أإآؤئ]/g, "ء").replace(/[^\u0621-\u064A]/g, "").replace(/ى/g, "ي").replace(/ة/g, "ت");
+function lvSoundSlip(ch) { // le « mot changé » n'est qu'une lettre proche ou une voyelle
+  const H2 = (ch.heard || "").split(" … "), E2 = (ch.expected || "").split(" … ");
+  if (!H2.length || H2.length !== E2.length) return false;
+  return H2.every((h, i) => { const a = lvLet(h), b = lvLet(E2[i]); return a === b || (a.length === 1 && b.length === 1 && LV_CLOSE.some(g => g.has(a) && g.has(b))); });
+}
+function lvMemoSure(it) {
+  if (!isMemo(it) || isCont(it)) return false;
+  const z = it.asr;
+  if (!z) return !asrReady();                       // suivi au son seul : sûr seulement sans la reconnaissance
+  if (z.items.some(i => LV_STRONG.has(i.kind) && !i.cont)) return true;
+  const ch = z.items.find(i => i.kind === "change");
+  if (ch) return !!ch.word || !lvSoundSlip(ch);    // un vrai autre mot, ou plus qu'une lettre proche
+  return it.w === 0;                                 // seulement « ressemble à un autre mot » : en début de verset, c'est la mémoire
+}
+const lvMemoBad = vi => { const r = results[vi]; return !!r && r.items.some(lvMemoSure); };
+const lvMemoUnsure = vi => { const r = results[vi]; return r ? r.items.filter(it => isMemo(it) && !isCont(it) && !lvMemoSure(it)).length : 0; };
 const lvMaddBad = r => r ? r.items.filter(it => !it.asr && (it.kind === "court" || it.kind === "long") && !isCont(it)).length : 0;
 function lvEvaluate() {
-  const o = lvGet(), memoIn = vi => { const r = results[vi]; return !!r && r.items.some(it => isMemo(it) && !isCont(it)); };
+  const o = lvGet(), memoIn = lvMemoBad;
   const peek = H.step === 2 && (H.hints.size > 0 || H.peeked);
+  H.undo = null;
   const finish = (counted, fix) => { learnBar(); if (H.wait) { const w = H.wait; H.wait = null; w({ counted, fix }); } };
   if (H.free || H.phase === 0 || H.phase === 3) { // plusieurs versets d'un seul tenant
     const a = H.free ? H.free.a : H.link, z = H.free ? H.free.b : H.chainTo, free = !!H.free;
     H.free = null; H.fb = lvSnap(a, z);
-    let bad = [], miss = [], madd = 0;
-    for (let vi = a; vi <= z; vi++) { const r = results[vi]; if (!r || (r.stub && !r.asrOnly)) miss.push(vi); else { if (memoIn(vi)) bad.push(vi); madd += lvMaddBad(r); } }
+    let bad = [], miss = [], madd = 0, uns = 0;
+    for (let vi = a; vi <= z; vi++) { const r = results[vi]; if (!r || (r.stub && !r.asrOnly)) miss.push(vi); else { if (memoIn(vi)) bad.push(vi); madd += lvMaddBad(r); uns += lvMemoUnsure(vi); } }
     const counted = !miss.length && !bad.length && !peek;
     if (free) { lvApplyPhase(); markRange(); }
-    else if (counted) { const ch = lvSuccess(); setStatus(ch ? lvPhaseMsg() : `Enchaînement réussi ✓${madd ? ` — ${madd} madd${madd > 1 ? "s" : ""} à corriger, regarde ci-dessous` : ""}`, "ok"); }
+    else if (counted) { const ch = lvSuccess(); setStatus(ch ? lvPhaseMsg() : `Enchaînement réussi ✓${madd ? ` — ${madd} madd${madd > 1 ? "s" : ""} à corriger, regarde ci-dessous` : uns ? ` — ${uns} mot${uns > 1 ? "s" : ""} à vérifier ci-dessous (pas sûr que ce soit un oubli)` : ""}`, "ok"); }
     else {
       bad.forEach(vi => lvFail(S.id, S.v[vi].n));
+      if (bad.length && !miss.length && !peek) H.undo = { verses: bad.map(vi => S.v[vi].n), chain: H.phase === 3 && H.plan.chain < H.plan.chain0 + 2 };
       if (H.phase === 3) H.plan.chain = Math.min(H.plan.chain + 1, H.plan.chain0 + 2);
       const first = bad.length ? bad[0] : miss.length ? miss[0] : a;
       H.again = true; H.againAt = [first, first]; lvSave();
@@ -2316,7 +2388,7 @@ function lvEvaluate() {
   const vi = H.from, r = results[vi];
   H.fb = lvSnap(vi, vi);
   const done = !!r && (!r.stub || r.asrOnly);
-  const memo = memoIn(vi);
+  const memo = memoIn(vi), uns = lvMemoUnsure(vi);
   const madd = lvMaddBad(r);
   const other = r ? r.items.filter(it => isBad(it) && !isMemo(it) && !isCont(it)).length : 0;
   const counted = done && !memo && !peek && !(o.strict && other);
@@ -2326,9 +2398,9 @@ function lvEvaluate() {
     if (ph === 1 && madd) { H.plan.read = Math.min(H.plan.read + 1, H.plan.read0 + 3); H.again = true; }
     if (ph === 2 && madd) H.again = true;
     const ch = lvSuccess();
-    setStatus(H.phase === 4 ? lvPhaseMsg() : ch ? lvPhaseMsg() : madd ? `Compté, mais ${madd} madd${madd > 1 ? "s" : ""} à corriger : écoute ci-dessous${ph === 1 ? ", une lecture de plus" : ""}.` : other ? `Compté ✓ — ${other} petite${other > 1 ? "s" : ""} correction${other > 1 ? "s" : ""} ci-dessous.` : "Compté ✓", madd || other ? "court" : "ok");
+    setStatus(H.phase === 4 ? lvPhaseMsg() : ch ? lvPhaseMsg() : uns ? `Compté ✓ — ${uns} mot${uns > 1 ? "s" : ""} à vérifier ci-dessous : pas sûr que ce soit un oubli${madd ? `, et ${madd} madd${madd > 1 ? "s" : ""} à corriger` : ""}.` : madd ? `Compté, mais ${madd} madd${madd > 1 ? "s" : ""} à corriger : écoute ci-dessous${ph === 1 ? ", une lecture de plus" : ""}.` : other ? `Compté ✓ — ${other} petite${other > 1 ? "s" : ""} correction${other > 1 ? "s" : ""} ci-dessous.` : "Compté ✓", madd || other ? "court" : "ok");
   } else {
-    if (done && memo) { lvFail(S.id, S.v[vi].n); if (H.phase === 2) H.plan.mem = Math.min(H.plan.mem + 1, H.plan.mem0 + 3); }
+    if (done && memo) { lvFail(S.id, S.v[vi].n); if (!peek) H.undo = { verses: [S.v[vi].n], mem: H.phase === 2 && H.plan.mem < H.plan.mem0 + 3 }; if (H.phase === 2) H.plan.mem = Math.min(H.plan.mem + 1, H.plan.mem0 + 3); }
     if (H.phase === 2 || memo) H.again = true; // raté : on réécoute avant de réessayer
     lvSave();
     setStatus(!done ? "Pas compté : je n'ai pas entendu le verset en entier." : memo ? `Pas compté : un mot oublié, changé ou mélangé${H.phase === 2 ? " (une réussie de plus à faire)" : ""}. Regarde ci-dessous, on réécoute.` : peek ? "Pas compté : tu as regardé un mot caché. Recommence de mémoire." : `Pas compté (exigeant) : ${other} correction${other > 1 ? "s" : ""} de tajwid ou de prononciation, ci-dessous.`, "court");
@@ -2363,7 +2435,7 @@ function lvPick() {
     list.textContent = ""; const k = norm(q.value.trim());
     chapters.filter(c => !k || String(c.id) === k || norm(c.n).includes(k) || norm(c.fr).includes(k)).forEach(c => {
       const b = el("button", "lv-row"); const l = el("span", "c-main"); l.appendChild(el("b", null, `${c.id}. ${c.n}`)); l.appendChild(el("span", null, `${c.fr || ""} · ${c.c} versets`)); b.appendChild(l); b.appendChild(el("span", "ar-name", c.a || ""));
-      b.onclick = () => { closeSheet(); lvGo(c.id, lvNextOf(c.id)); }; list.appendChild(b);
+      b.onclick = () => { closeSheet(); setTimeout(() => lvWhere(c.id), 250); }; list.appendChild(b);
     });
   };
   q.oninput = draw; draw();
@@ -2508,6 +2580,7 @@ function scopeLabel(o) {
 const fmtN = (x, d = 1) => { const v = Math.round(x * 10 ** d) / 10 ** d; return String(v).replace(".", ","); };
 const pagesTxt = x => x < 0.95 ? `${fmtN(x * 15, 0)} lignes` : `${fmtN(x)} page${x >= 1.95 ? "s" : ""}`;
 const partTxt = c => `${surName(c.s)} ${c.a === c.b ? c.a : c.a + "–" + c.b}`;
+const partTxtFull = c => c.a === 1 && c.b === (COUNTS[c.s - 1] || 0) ? `${surName(c.s)} (en entier)` : partTxt(c);
 const dLong = d => { const t = RP.parse(d); return t.toLocaleDateString("fr-FR", t.getFullYear() === new Date().getFullYear() ? { weekday: "long", day: "numeric", month: "long" } : { day: "numeric", month: "long", year: "numeric" }); };
 const pagesOf = parts => { const a = Math.min(...parts.map(c => Math.min(c.p0, c.p1))), b = Math.max(...parts.map(c => Math.max(c.p0, c.p1))); return a === b ? `page ${a}` : `pages ${a}–${b}`; };
 
@@ -2534,8 +2607,11 @@ function vState(x, since, P) {
   if (!e || !e.d || e.d < since) return null;
   return e.st === 1 ? "bad" : e.st === 2 ? "tj" : "ok";
 }
+// versets déjà appris au début de l'objectif (dans l'ordre de travail) : le plan commence après
+function objKnown(o) { if (!o.known) return []; const [g0, g1] = RP.range(o.type, o.from, o.to); return RP.order(g0, g1, o.dir).slice(0, o.known); }
 function objPlan(o) {
   const base = { type: o.type, from: o.from, to: o.to, dir: o.dir, days: o.days };
+  if (!o.re && o.known) { const [g0, g1] = RP.range(o.type, o.from, o.to); base.list = RP.order(g0, g1, o.dir).slice(o.known); if (!base.list.length) base.list = [g1]; }
   if (o.re) return RP.make({ ...base, list: o.re.list, start: o.re.start, n: Math.max(1, RP.workDays(o.re.start, o.end, null).length), unit: "jours" });
   return RP.make({ ...base, start: o.start, n: o.n, unit: o.unit });
 }
@@ -2557,8 +2633,9 @@ function objSummary(o) {
   let done = 0, donePages = 0, bad = 0, tj = 0;
   for (let x = g0; x <= g1; x++) { const st = vState(x, o.start, P); if (st === "ok" || st === "tj") { done++; donePages += RP.weight(x); } if (st === "bad") bad++; if (st === "tj") tj++; }
   for (const d of pl.days) if (o.marks && o.marks[d.date]) for (const x of d.verses) if (!vState(x, o.start, P)) { done++; donePages += RP.weight(x); }
+  let knownPages = 0; for (const x of objKnown(o)) { knownPages += RP.weight(x); if (!vState(x, o.start, P)) { done++; donePages += RP.weight(x); } }
   const total = RP.order(g0, g1, "debut").reduce((t, x) => t + RP.weight(x), 0);
-  const expected = (o.re ? o.re.before : 0) + pl.days.filter(d => d.date < today).reduce((t, d) => t + d.pages, 0);
+  const expected = (o.re ? o.re.before : knownPages) + pl.days.filter(d => d.date < today).reduce((t, d) => t + d.pages, 0);
   const todayDay = pl.days.find(d => d.date === today) || null;
   return { pl, P, g0, g1, done, donePages, bad, tj, total, expected: Math.min(total, expected), todayDay, verses: g1 - g0 + 1 };
 }
@@ -2595,15 +2672,30 @@ function objForm(v, cur0) {
   const box = el("div", "settings");
   const sel = (label, opts, val, on) => { const lab = el("label", "field"); lab.appendChild(el("span", null, label)); const s = el("select"); opts.forEach(([k, t]) => { const op = el("option", null, t); op.value = k; s.appendChild(op); }); s.value = val; s.onchange = () => on(s.value); lab.appendChild(s); return lab; };
   box.appendChild(sel("But", [["apprendre", "Apprendre par cœur (hifz)"], ["reviser", "Réviser ce que je connais déjà"]], d.mode, x => { d.mode = x; redraw(); }));
-  box.appendChild(sel("Portion", OBJ_TYPES, d.type, x => { d.type = x; const mx = objMax(x); d.from = x === "juz" ? 30 : x === "hizb" ? 59 : x === "sourate" ? 78 : x === "page" ? 582 : 1; d.to = x === "juz" ? 30 : x === "hizb" ? 60 : x === "sourate" ? 114 : x === "page" ? 604 : 1; if (d.to > mx) d.to = mx; redraw(true); }));
+  box.appendChild(sel("Portion", OBJ_TYPES, d.type, x => { d.type = x; d.known = 0; const mx = objMax(x); d.from = x === "juz" ? 30 : x === "hizb" ? 59 : x === "sourate" ? 78 : x === "page" ? 582 : 1; d.to = x === "juz" ? 30 : x === "hizb" ? 60 : x === "sourate" ? 114 : x === "page" ? 604 : 1; if (d.to > mx) d.to = mx; redraw(true); }));
   if (d.type !== "tout") {
     const mx = objMax(d.type), opts = []; for (let k = 1; k <= mx; k++) opts.push([k, unitLabelObj(d.type, k)]);
     const r2 = el("div", "o-row2");
-    r2.appendChild(sel("De", opts, d.from, x => { d.from = +x; if (d.to < d.from) d.to = d.from; redraw(true); }));
-    r2.appendChild(sel("À", opts, d.to, x => { d.to = +x; if (d.to < d.from) d.from = d.to; redraw(true); }));
+    r2.appendChild(sel("De", opts, d.from, x => { d.from = +x; d.known = 0; if (d.to < d.from) d.to = d.from; redraw(true); }));
+    r2.appendChild(sel("À", opts, d.to, x => { d.to = +x; d.known = 0; if (d.to < d.from) d.from = d.to; redraw(true); }));
     box.appendChild(r2);
   }
-  box.appendChild(sel("Ordre", [["fin", "De la fin vers le début (an-Nâs d'abord)"], ["debut", "Du début vers la fin"]], d.dir, x => { d.dir = x; redraw(); }));
+  box.appendChild(sel("Ordre", [["fin", "De la fin vers le début (an-Nâs d'abord)"], ["debut", "Du début vers la fin"]], d.dir, x => { d.dir = x; d.known = 0; redraw(); }));
+  // où j'en suis : ce qui est déjà appris au début (dans l'ordre choisi), pour partir de là
+  if (d.mode === "apprendre") {
+    const [k0, k1] = RP.range(d.type, d.from, d.to), parts = RP.chunks(RP.order(k0, k1, d.dir));
+    const ends = []; let acc = 0; parts.forEach(c => { acc += c.n; ends.push(acc); });
+    d.known = Math.max(0, Math.min(+d.known || 0, acc - 1));
+    let pi = 0; while (pi < parts.length && ends[pi] <= d.known) pi++; // morceau (sourate) où l'on s'arrête
+    const fullK = pi ? ends[pi - 1] : 0, partK = d.known - fullK;
+    const first = parts[0];
+    const o1 = [[0, "Rien, je pars du début"]]; for (let i = 0; i < parts.length - 1; i++) o1.push([i + 1, i === 0 ? `${partTxtFull(parts[0])}` : `De ${surName(first.s)} jusqu'à ${surName(parts[i].s)} (en entier)`]);
+    const r4 = el("div", "o-row2");
+    r4.appendChild(sel("Déjà appris", o1, pi, x => { const i = +x; d.known = i ? ends[i - 1] : 0; redraw(); }));
+    const nx = parts[pi];
+    if (nx && nx.n > 1) { const o2 = [[0, "rien"]]; for (let a = nx.a; a < nx.b; a++) o2.push([a - nx.a + 1, a === nx.a ? `le verset ${a}` : `versets ${nx.a} à ${a}`]); r4.appendChild(sel(`Et dans ${surName(nx.s)}`, o2, partK, x => { d.known = fullK + +x; redraw(); })); }
+    box.appendChild(r4);
+  }
   // durée
   const lab = el("label", "field"); lab.appendChild(el("span", null, "En combien de temps ?"));
   const r3 = el("div", "o-row3"), num = el("input"); num.type = "number"; num.min = 1; num.max = 999; num.value = d.n; num.inputMode = "numeric";
@@ -2621,8 +2713,10 @@ function objForm(v, cur0) {
   lab3.appendChild(ch); box.appendChild(lab3);
   v.appendChild(box);
   // le calcul
-  const p = RP.make(d), calc = el("div", "o-calc");
-  calc.appendChild(el("span", null, `${scopeLabel(d)} : ${fmtN(p.total)} pages, ${p.verses} versets · du ${dLong(d.start)} au ${dLong(p.end)} (${p.days.length} jour${p.days.length > 1 ? "s" : ""} de travail)`));
+  const p = objPlan(d), calc = el("div", "o-calc");
+  const kn = d.mode === "apprendre" ? objKnown(d) : [];
+  if (kn.length) calc.appendChild(el("span", "h-note", `Déjà appris : ${kn.length} versets (${pagesTxt(kn.reduce((t, x) => t + RP.weight(x), 0))}). Le plan commence après.`));
+  calc.appendChild(el("span", null, `${scopeLabel(d)} : ${kn.length ? "reste " : ""}${fmtN(p.total)} pages, ${p.verses} versets · du ${dLong(d.start)} au ${dLong(p.end)} (${p.days.length} jour${p.days.length > 1 ? "s" : ""} de travail)`));
   const big = el("div", "o-big", `${pagesTxt(p.perDay)} par jour`); calc.appendChild(big);
   const span = RP.workDays(d.start, p.end, null).length;
   calc.appendChild(el("span", null, `${span >= 7 ? `soit ${pagesTxt(p.perWeek)} par semaine` : `${p.days.length} jour${p.days.length > 1 ? "s" : ""} de travail`}${span >= 28 ? ` · ${pagesTxt(p.perMonth)} par mois` : ""}${p.perDay >= 0.95 ? ` · environ ${fmtN(p.lines, 0)} lignes par jour` : ""} (mushaf de Médine, 15 lignes par page)`));
@@ -2632,7 +2726,12 @@ function objForm(v, cur0) {
   v.appendChild(calc);
   const acts = el("div", "acts");
   const ok = el("button", "btn primary", cur0 ? "Enregistrer les changements" : "Créer mon objectif");
-  ok.onclick = () => { const o = { ...d, end: p.end, created: cur0 ? cur0.created : dstr(), marks: cur0 && cur0.start === d.start ? cur0.marks || {} : {} }; delete o.re; objSet(o); objDraft = null; renderObjectif(); };
+  ok.onclick = () => {
+    const o = { ...d, end: p.end, created: cur0 ? cur0.created : dstr(), marks: cur0 && cur0.start === d.start ? cur0.marks || {} : {} }; delete o.re;
+    if (o.mode !== "apprendre") delete o.known;
+    if (o.known) { const lv = lvGet(); for (const x of objKnown(o)) { const [ss, aa] = RP.sa(x); lv.ok[ss] = lv.ok[ss] || {}; if (!lv.ok[ss][aa]) lv.ok[ss][aa] = "avant"; } lvSet(lv); }
+    objSet(o); objDraft = null; renderObjectif();
+  };
   acts.appendChild(ok);
   if (cur0) { const c = el("button", "btn", "Annuler"); c.onclick = () => { objDraft = null; renderObjectif(); }; acts.appendChild(c); }
   v.appendChild(acts);
@@ -3355,4 +3454,6 @@ window.__vx = { VX, AS, pause: () => vxPause(), diag: () => asrDiag, reco: m => 
 // ce dont ont besoin ia.js (mot à mot en français) et arabe.js (onglet Arabe)
 window.RihalUI = { $, el, elr, store, arGet, arSet, AR_ACTS, dbGet, dbPut, loadFr, frText, disp, get S() { return S; } };
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+// demander au navigateur de ne pas effacer les données de Rihal (progression, comptes) quand l'appareil manque de place
+try { if (navigator.storage && navigator.storage.persist) navigator.storage.persisted().then(p => { if (!p) navigator.storage.persist(); }).catch(() => {}); } catch (_) {}
 })();
