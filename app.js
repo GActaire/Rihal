@@ -2226,11 +2226,14 @@ function lvFeedback(b) {
   const fb = H.fb; if (!fb || !fb.list.length) return;
   const list = fb.list;
   const box = el("div", "lv-fb");
-  box.appendChild(el("b", "lv-fb-h", `À corriger (${list.length})`));
+  const hd = el("div", "lv-fb-hd"); hd.appendChild(el("b", "lv-fb-h", `À corriger (${list.length})`));
+  if (H.undo) { const u = el("button", "lv-fb-undo", "J'avais bien dit ✓ compte-la"); u.title = "Rihal s'est trompé : la récitation compte"; u.onclick = lvUndo; hd.appendChild(u); }
+  box.appendChild(hd);
   list.slice(0, 4).forEach(({ vi, it, r }) => {
     const row = el("div", "lv-fb-r c-" + catOf(it));
     const w = el("bdi", "lv-fb-w", wordText(vi, it.w)); w.dir = "rtl";
-    const t = el("div", "lv-fb-t"); t.appendChild(el("b", null, headline(it) + (fb.b > fb.a ? ` · v. ${S.v[vi].n}` : ""))); t.appendChild(el("span", null, verdictLine(it)));
+    const unsure = isMemo(it) && !lvMemoSure(it);
+    const t = el("div", "lv-fb-t"); t.appendChild(el("b", null, (unsure ? "À vérifier · " : "") + headline(it) + (fb.b > fb.a ? ` · v. ${S.v[vi].n}` : ""))); t.appendChild(el("span", null, unsure ? "Pas sûr que ce soit un oubli (une lettre proche ou une voyelle) : réécoute-toi, la récitation compte." : verdictLine(it)));
     row.append(w, t);
     const madd = !it.asr && it.kind !== "diff" && r.refBuf && r.usrBuf;
     const bt = el("button", "lv-fb-play", madd ? "▶" : "›"); bt.title = madd ? "Écouter : le récitateur, puis toi" : "Voir le détail";
@@ -2241,6 +2244,19 @@ function lvFeedback(b) {
   });
   if (list.length > 4) { const m = el("button", "lerr more", `+${list.length - 4} · tout voir`); m.onclick = () => openVerse(list[4].vi); box.appendChild(m); }
   b.appendChild(box);
+}
+// « J'avais bien dit » : la récitation refusée pour un oubli compte quand même (fausse alerte) ; on garde une trace
+function lvUndo() {
+  const u = H.undo; if (!u) return;
+  H.undo = null;
+  const o = lvGet(); o.f[S.id] = o.f[S.id] || {};
+  u.verses.forEach(a => { o.f[S.id][a] = Math.max(0, (o.f[S.id][a] || 0) - 1); });
+  o.fp = (o.fp || 0) + 1; lvSet(o);
+  if (u.mem) H.plan.mem--; if (u.chain) H.plan.chain--;
+  H.again = false; H.againAt = null;
+  if (H.fb) H.fb.list = H.fb.list.filter(x => !isMemo(x.it));
+  const ch = lvSuccess(true);
+  setStatus(ch ? lvPhaseMsg() : "Compté ✓ (fausse alerte notée)", "ok");
 }
 function lvChain(c0) {
   stopAll(); H.free = { a: c0, b: H.from }; H.link = c0; H.chainTo = H.from; H.step = 2; resetRange(); markRange(); $("pages").classList.add("masked"); learnBar();
@@ -2303,7 +2319,7 @@ async function lvLoop() {
     }
     const r = await lvRep();
     if (!r || H !== my || !H.auto) break;
-    await sleep(r.counted && !r.fix ? 900 : 2600); // (le temps de lire la correction)
+    await sleep(!r.counted ? 4000 : r.fix ? 2600 : 900); // (le temps de lire la correction, ou de dire « j'avais bien dit »)
   }
   if (H === my) { H.auto = false; learnBar(); }
 }
@@ -2315,26 +2331,52 @@ function lvFinished() {
   const wait = () => {
     if (H !== my) return;
     const pending = asrReady() && vs.some(vi => !(asrDiag[vi] && asrDiag[vi].t > t0));
-    if (pending && n++ < 25) { setTimeout(wait, 200); return; }
+    if (pending && n++ < 60) { setTimeout(wait, 200); return; } // (jusqu'à 12 s : sans son avis, le suivi au son seul se trompe plus souvent)
     lvEvaluate();
   };
   wait();
 }
+/* Faux « mot oublié » : en apprentissage, une récitation n'est refusée que si l'erreur de mémoire est sûre.
+   Sûr : mot oublié ou ajouté, début ou fin oubliés, ordre, passage d'un verset qui ressemble, un mot changé en un autre
+   (y compris le début du verset : « innalladhîna » au lieu de « walladhîna »).
+   Pas sûr (montré « à vérifier », mais la récitation compte) : une seule lettre proche à l'oreille (ق/ك, ع/ء, ح/ه, ص/س…)
+   ou seulement une voyelle, et l'alerte du seul suivi au son quand la reconnaissance n'a rien trouvé à redire. */
+const LV_STRONG = new Set(["oubli", "ajout", "ordre", "debut-oublie", "fin", "fin-oubliee", "mutashabih", "glisse", "verset-saute"]);
+const LV_CLOSE = ["قك", "عءأإآؤئ", "حه", "صس", "ضدظ", "طت", "ظذز", "ثسذ", "غخ", "زس"].map(g => new Set(g));
+const lvLet = x => (x || "").replace(/[أإآؤئ]/g, "ء").replace(/[^\u0621-\u064A]/g, "").replace(/ى/g, "ي").replace(/ة/g, "ت");
+function lvSoundSlip(ch) { // le « mot changé » n'est qu'une lettre proche ou une voyelle
+  const H2 = (ch.heard || "").split(" … "), E2 = (ch.expected || "").split(" … ");
+  if (!H2.length || H2.length !== E2.length) return false;
+  return H2.every((h, i) => { const a = lvLet(h), b = lvLet(E2[i]); return a === b || (a.length === 1 && b.length === 1 && LV_CLOSE.some(g => g.has(a) && g.has(b))); });
+}
+function lvMemoSure(it) {
+  if (!isMemo(it) || isCont(it)) return false;
+  const z = it.asr;
+  if (!z) return !asrReady();                       // suivi au son seul : sûr seulement sans la reconnaissance
+  if (z.items.some(i => LV_STRONG.has(i.kind) && !i.cont)) return true;
+  const ch = z.items.find(i => i.kind === "change");
+  if (ch) return !!ch.word || !lvSoundSlip(ch);    // un vrai autre mot, ou plus qu'une lettre proche
+  return it.w === 0;                                 // seulement « ressemble à un autre mot » : en début de verset, c'est la mémoire
+}
+const lvMemoBad = vi => { const r = results[vi]; return !!r && r.items.some(lvMemoSure); };
+const lvMemoUnsure = vi => { const r = results[vi]; return r ? r.items.filter(it => isMemo(it) && !isCont(it) && !lvMemoSure(it)).length : 0; };
 const lvMaddBad = r => r ? r.items.filter(it => !it.asr && (it.kind === "court" || it.kind === "long") && !isCont(it)).length : 0;
 function lvEvaluate() {
-  const o = lvGet(), memoIn = vi => { const r = results[vi]; return !!r && r.items.some(it => isMemo(it) && !isCont(it)); };
+  const o = lvGet(), memoIn = lvMemoBad;
   const peek = H.step === 2 && (H.hints.size > 0 || H.peeked);
+  H.undo = null;
   const finish = (counted, fix) => { learnBar(); if (H.wait) { const w = H.wait; H.wait = null; w({ counted, fix }); } };
   if (H.free || H.phase === 0 || H.phase === 3) { // plusieurs versets d'un seul tenant
     const a = H.free ? H.free.a : H.link, z = H.free ? H.free.b : H.chainTo, free = !!H.free;
     H.free = null; H.fb = lvSnap(a, z);
-    let bad = [], miss = [], madd = 0;
-    for (let vi = a; vi <= z; vi++) { const r = results[vi]; if (!r || (r.stub && !r.asrOnly)) miss.push(vi); else { if (memoIn(vi)) bad.push(vi); madd += lvMaddBad(r); } }
+    let bad = [], miss = [], madd = 0, uns = 0;
+    for (let vi = a; vi <= z; vi++) { const r = results[vi]; if (!r || (r.stub && !r.asrOnly)) miss.push(vi); else { if (memoIn(vi)) bad.push(vi); madd += lvMaddBad(r); uns += lvMemoUnsure(vi); } }
     const counted = !miss.length && !bad.length && !peek;
     if (free) { lvApplyPhase(); markRange(); }
-    else if (counted) { const ch = lvSuccess(); setStatus(ch ? lvPhaseMsg() : `Enchaînement réussi ✓${madd ? ` — ${madd} madd${madd > 1 ? "s" : ""} à corriger, regarde ci-dessous` : ""}`, "ok"); }
+    else if (counted) { const ch = lvSuccess(); setStatus(ch ? lvPhaseMsg() : `Enchaînement réussi ✓${madd ? ` — ${madd} madd${madd > 1 ? "s" : ""} à corriger, regarde ci-dessous` : uns ? ` — ${uns} mot${uns > 1 ? "s" : ""} à vérifier ci-dessous (pas sûr que ce soit un oubli)` : ""}`, "ok"); }
     else {
       bad.forEach(vi => lvFail(S.id, S.v[vi].n));
+      if (bad.length && !miss.length && !peek) H.undo = { verses: bad.map(vi => S.v[vi].n), chain: H.phase === 3 && H.plan.chain < H.plan.chain0 + 2 };
       if (H.phase === 3) H.plan.chain = Math.min(H.plan.chain + 1, H.plan.chain0 + 2);
       const first = bad.length ? bad[0] : miss.length ? miss[0] : a;
       H.again = true; H.againAt = [first, first]; lvSave();
@@ -2346,7 +2388,7 @@ function lvEvaluate() {
   const vi = H.from, r = results[vi];
   H.fb = lvSnap(vi, vi);
   const done = !!r && (!r.stub || r.asrOnly);
-  const memo = memoIn(vi);
+  const memo = memoIn(vi), uns = lvMemoUnsure(vi);
   const madd = lvMaddBad(r);
   const other = r ? r.items.filter(it => isBad(it) && !isMemo(it) && !isCont(it)).length : 0;
   const counted = done && !memo && !peek && !(o.strict && other);
@@ -2356,9 +2398,9 @@ function lvEvaluate() {
     if (ph === 1 && madd) { H.plan.read = Math.min(H.plan.read + 1, H.plan.read0 + 3); H.again = true; }
     if (ph === 2 && madd) H.again = true;
     const ch = lvSuccess();
-    setStatus(H.phase === 4 ? lvPhaseMsg() : ch ? lvPhaseMsg() : madd ? `Compté, mais ${madd} madd${madd > 1 ? "s" : ""} à corriger : écoute ci-dessous${ph === 1 ? ", une lecture de plus" : ""}.` : other ? `Compté ✓ — ${other} petite${other > 1 ? "s" : ""} correction${other > 1 ? "s" : ""} ci-dessous.` : "Compté ✓", madd || other ? "court" : "ok");
+    setStatus(H.phase === 4 ? lvPhaseMsg() : ch ? lvPhaseMsg() : uns ? `Compté ✓ — ${uns} mot${uns > 1 ? "s" : ""} à vérifier ci-dessous : pas sûr que ce soit un oubli${madd ? `, et ${madd} madd${madd > 1 ? "s" : ""} à corriger` : ""}.` : madd ? `Compté, mais ${madd} madd${madd > 1 ? "s" : ""} à corriger : écoute ci-dessous${ph === 1 ? ", une lecture de plus" : ""}.` : other ? `Compté ✓ — ${other} petite${other > 1 ? "s" : ""} correction${other > 1 ? "s" : ""} ci-dessous.` : "Compté ✓", madd || other ? "court" : "ok");
   } else {
-    if (done && memo) { lvFail(S.id, S.v[vi].n); if (H.phase === 2) H.plan.mem = Math.min(H.plan.mem + 1, H.plan.mem0 + 3); }
+    if (done && memo) { lvFail(S.id, S.v[vi].n); if (!peek) H.undo = { verses: [S.v[vi].n], mem: H.phase === 2 && H.plan.mem < H.plan.mem0 + 3 }; if (H.phase === 2) H.plan.mem = Math.min(H.plan.mem + 1, H.plan.mem0 + 3); }
     if (H.phase === 2 || memo) H.again = true; // raté : on réécoute avant de réessayer
     lvSave();
     setStatus(!done ? "Pas compté : je n'ai pas entendu le verset en entier." : memo ? `Pas compté : un mot oublié, changé ou mélangé${H.phase === 2 ? " (une réussie de plus à faire)" : ""}. Regarde ci-dessous, on réécoute.` : peek ? "Pas compté : tu as regardé un mot caché. Recommence de mémoire." : `Pas compté (exigeant) : ${other} correction${other > 1 ? "s" : ""} de tajwid ou de prononciation, ci-dessous.`, "court");
