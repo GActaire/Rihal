@@ -65,19 +65,70 @@ function ivText(st, g) {
 }
 // cartes du jour : celles à revoir (échéance passée), puis les nouvelles dans l'ordre des leçons (quota par jour)
 function counts(pool, o) {
-  const now = Date.now(), endDay = today0() + DAYMS + 4 * 3600e3;
-  let due = 0, learned = 0, fresh = 0;
-  for (const c of pool) for (const id of ids(c, o)) {
-    const st = o.c[id];
-    if (!st) { fresh++; continue; }
-    if (st.s === "rev" && st.iv >= 21) learned++;
-    if ((st.s === "learn" && st.due <= now + 20 * MIN) || (st.s === "rev" && st.due <= endDay)) due++;
-  }
-  const doneNew = o.day.d === dayKey() ? o.day.n : 0;
-  return { due, learned, fresh, newToday: Math.min(fresh, Math.max(0, o.opt.nd - doneNew)), total: pool.length };
+  let fresh = 0;
+  for (const c of pool) if (!o.c[c.id]) fresh++;
+  const learned = Object.keys(o.c).filter(id => !id.endsWith("|r") && o.c[id].s === "rev" && o.c[id].iv >= 21).length;
+  return { learned, fresh, total: pool.length };
 }
 // une carte = image → arabe ; et, si demandé, aussi arabe → image
 const ids = (c, o) => o.opt.rev ? [c.id, c.id + "|r"] : [c.id];
+
+/* ---------- révision du jour : toutes les cartes à revoir aujourd'hui ----------
+   Quelle que soit la leçon ou le tome (aussi les cartes vues depuis la page d'une leçon, même plus loin que
+   « j'en suis à la leçon »), puis les nouvelles du jour. */
+const endOfDay = () => today0() + DAYMS + 4 * 3600e3;
+const isDue = (st, now, end) => (st.s === "learn" && st.due <= now + 20 * MIN) || (st.s === "rev" && st.due <= end);
+function cardFromId(id, memo) {
+  const r = id.endsWith("|r"), base = r ? id.slice(0, -2) : id;
+  const i1 = base.indexOf(":"), i2 = base.indexOf(":", i1 + 1); if (i1 < 0 || i2 < 0) return null;
+  const t = +base.slice(0, i1), n = +base.slice(i1 + 1, i2), a = base.slice(i2 + 1), k = t + ":" + n;
+  if (!memo.has(k)) memo.set(k, lesson(t, n));
+  const L = memo.get(k), v = L && L.v.find(x => x.a === a);
+  return v ? { id, t, n, v, r } : null;
+}
+function dueCards(o) {
+  const now = Date.now(), end = endOfDay(), memo = new Map(), out = [];
+  for (const id in o.c) {
+    if (id.endsWith("|r") && !o.opt.rev) continue;
+    if (!isDue(o.c[id], now, end)) continue;
+    const c = cardFromId(id, memo); if (c) out.push(c);
+  }
+  return out.sort((a, b) => o.c[a.id].due - o.c[b.id].due);
+}
+// les nouvelles du jour (le quota), dans l'ordre des leçons : d'abord les mots en image, puis ceux à trouver dans une phrase
+function freshCards(o, pool, all) {
+  const fresh = [];
+  for (const c of pool) for (const id of ids(c, o)) if (!o.c[id]) fresh.push({ ...c, id, r: id.endsWith("|r") });
+  const doneNew = o.day.d === dayKey() ? o.day.n : 0;
+  const nNew = all ? fresh.length : Math.max(0, o.opt.nd - doneNew) * (o.opt.rev ? 2 : 1);
+  const rank = c => (c.t * 100 + c.n) * 4 + (c.r ? 3 : hasImg(c.v) ? 0 : c.v.c ? 1 : 2);
+  return fresh.map((c, i) => [c, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(x => x[0]).slice(0, nNew);
+}
+function dayStats() {
+  const o = fcGet(), pool = poolUpTo(arGet()), due = dueCards(o);
+  const freshWords = pool.filter(c => !o.c[c.id]).length, doneNew = o.day.d === dayKey() ? o.day.n : 0;
+  const nNew = Math.min(freshWords, Math.max(0, o.opt.nd - doneNew));
+  const done = o.day.d === dayKey() ? (o.day.rv || 0) : 0;
+  const next = Object.values(o.c).filter(s => s.due > Date.now()).sort((a, b) => a.due - b.due)[0] || null;
+  return { o, pool, due, nNew, freshWords, done, next };
+}
+function whenTxt(t) {
+  const d = t - Date.now();
+  if (d < 50 * MIN) return `dans ${Math.max(1, Math.round(d / MIN))} min`;
+  if (t < endOfDay() - 4 * 3600e3) return "plus tard aujourd'hui";
+  const j = Math.max(1, Math.round((t - dueDay(0)) / DAYMS));
+  return j === 1 ? "demain" : `dans ${j} jours`;
+}
+// pastille sur l'onglet Arabe : le nombre de cartes à revoir
+function arBadge() {
+  try {
+    const a = document.querySelector('.tab[data-tab="arabe"]'); if (!a) return;
+    const n = dueCards(fcGet()).length; let b = a.querySelector(".tab-badge");
+    if (!n) { if (b) b.remove(); return; }
+    if (!b) { b = el("span", "tab-badge"); a.appendChild(b); }
+    b.textContent = n > 99 ? "99+" : String(n); b.setAttribute("aria-label", `${n} cartes d'arabe à revoir`);
+  } catch (_) {}
+}
 
 /* ---------- images : vraie photo quand c'est possible, sinon émoji (si l'appareil l'a) ou petit dessin ----------
    Photo : celle de l'article Wikipédia qui montre la chose (data/images.js pour le tome 1 ; pour les tomes 2 et 3, l'IA
@@ -276,6 +327,7 @@ function renderArabe() {
   if (m && NT[+m[1]] && +m[2] >= 1 && +m[2] <= NT[+m[1]]) { lessonPage(v, +m[1], +m[2]); return; }
   const o = arGet(); o.seg = o.seg || "lecons";
   const head = el("header", "lt"); const hl = el("div"); hl.appendChild(el("h1", null, "Arabe")); hl.appendChild(el("p", "lt-sub", "Méthode de Médine : comprends, retiens, parle.")); head.appendChild(hl); head.appendChild(ar("span", "lt-ar", "العَرَبِيَّة")); v.appendChild(head);
+  dailyBox(v); arBadge();
   const seg = el("div", "seg ar-seg");
   [["lecons", "Leçons"], ["cartes", "Cartes"], ["ia", "Assistant"]].forEach(([k, lab]) => { const b = el("button", k === o.seg ? "on" : null, lab); b.onclick = () => { o.seg = k; arSet(o); renderArabe(); }; seg.appendChild(b); });
   v.appendChild(seg);
@@ -283,6 +335,22 @@ function renderArabe() {
 }
 window.renderArabe = renderArabe;
 
+function dailyBox(v) {
+  const k = dayStats(), todo = k.due.length + k.nNew;
+  const box = el("div", "ar-daily" + (todo ? " todo" : " ok"));
+  const top = el("div", "ard-top");
+  const tl = el("div", "c-main"); tl.appendChild(el("b", null, "Révision du jour"));
+  tl.appendChild(el("span", null, todo ? (k.due.length ? "D'abord toutes les cartes à revoir, puis les nouvelles." : "Rien à revoir : place aux nouvelles cartes.") : `Tout est fait pour aujourd'hui ✓${k.next ? ` Les prochaines reviennent ${whenTxt(k.next.due)}.` : ""}`));
+  top.appendChild(tl);
+  if (!todo) top.appendChild(el("span", "ard-ok", "✓"));
+  box.appendChild(top);
+  const nums = el("div", "fc-nums");
+  [[k.due.length, "à revoir"], [k.nNew, k.nNew > 1 ? "nouvelles" : "nouvelle"], [k.done, "faites aujourd'hui"]].forEach(([x, lab]) => { const d = el("div"); d.appendChild(el("b", null, String(x))); d.appendChild(el("span", null, lab)); nums.appendChild(d); });
+  box.appendChild(nums);
+  if (todo) { const go = el("button", "btn primary", k.due.length ? `Réviser (${todo} carte${todo > 1 ? "s" : ""})` : `Apprendre ${k.nNew} nouvelle${k.nNew > 1 ? "s" : ""} carte${k.nNew > 1 ? "s" : ""}`); go.onclick = () => startSession({ jour: true }); box.appendChild(go); }
+  else if (k.freshWords && k.o.opt.nd) { const more = el("button", "btn", "Encore 5 nouvelles cartes"); more.onclick = () => { const f = fcGet(); if (f.day.d === dayKey()) { f.day.n = Math.max(0, f.day.n - 5); fcSet(f); } startSession({ jour: true }); }; box.appendChild(more); }
+  v.appendChild(box);
+}
 function whereBox(o, onChange) {
   const max = NT[o.tome], L = Math.max(1, Math.min(max, o.lessons[o.tome] || 1));
   const g = el("div", "group"), box = el("div", "cell-box");
@@ -436,17 +504,9 @@ ${ws.map((x, i) => `${i + 1}. ${x.a} = ${x.f}`).join("\n")}`;
 function cardsView(v, o) {
   v.appendChild(whereBox(o, renderArabe));
   const fc = fcGet(), pool = poolUpTo(o), k = counts(pool, fc);
-  const hero = el("div", "fc-hero");
-  const nums = el("div", "fc-nums");
-  [[k.due, "à revoir"], [k.newToday, "nouvelles"], [k.learned, "bien sues"]].forEach(([x, lab]) => { const d = el("div"); d.appendChild(el("b", null, String(x))); d.appendChild(el("span", null, lab)); nums.appendChild(d); });
-  hero.appendChild(nums);
-  const go = el("button", "btn primary", k.due + k.newToday ? "Commencer" : "Rien à faire pour l'instant ✓");
-  go.disabled = !(k.due + k.newToday); go.onclick = () => startSession({ pool });
-  hero.appendChild(go);
-  hero.appendChild(el("p", "fc-how", "Tu vois l'image : dis le mot arabe à voix haute, puis retourne la carte. Pour les mots qu'on ne peut pas dessiner, une petite phrase à compléter."));
-  v.appendChild(hero);
+  v.appendChild(el("p", "fc-how", "Tu vois l'image : dis le mot arabe à voix haute, puis retourne la carte. Pour les mots qu'on ne peut pas dessiner, une petite phrase à compléter. Chaque jour, la révision du jour (en haut) te redonne toutes les cartes à revoir."));
   const L = Math.max(1, Math.min(NT[o.tome], o.lessons[o.tome] || 1));
-  v.appendChild(el("p", "group-f", `${k.total} mots en jeu : ${o.tome > 1 ? `les tomes 1${o.tome > 2 ? " et 2" : ""} et ` : ""}les leçons 1 à ${L} du tome ${o.tome}.${k.fresh ? ` Encore ${k.fresh} jamais vus.` : ""}`));
+  v.appendChild(el("p", "group-f", `${k.total} mots en jeu : ${o.tome > 1 ? `les tomes 1${o.tome > 2 ? " et 2" : ""} et ` : ""}les leçons 1 à ${L} du tome ${o.tome}.${k.fresh ? ` Encore ${k.fresh} jamais vus.` : ""}${k.learned ? ` ${k.learned} bien sus (revus à plus de 3 semaines).` : ""}`));
   v.appendChild(el("div", "group-h", "Réglages des cartes"));
   const g = el("div", "group");
   const nd = el("div", "cell plain"); const nm = el("span", "c-main"); nm.appendChild(el("b", null, "Nouvelles cartes par jour")); nm.appendChild(el("span", null, "Comme dans Anki : peu mais tous les jours.")); nd.appendChild(nm);
@@ -463,23 +523,18 @@ function cardsView(v, o) {
 
 /* ---------- séance de cartes ---------- */
 let FC = null;
-function startSession({ pool, lesson: les = null }) {
-  const o = fcGet(), now = Date.now(), endDay = today0() + DAYMS + 4 * 3600e3;
-  const due = [], fresh = [];
-  for (const c of pool) for (const id of ids(c, o)) {
-    const st = o.c[id];
-    if (!st) fresh.push({ ...c, id, r: id.endsWith("|r") });
-    else if ((st.s === "learn" && st.due <= now + 20 * MIN) || (st.s === "rev" && st.due <= endDay)) due.push({ ...c, id, r: id.endsWith("|r") });
+function startSession({ pool, lesson: les = null, jour = false }) {
+  const o = fcGet(), now = Date.now(), end = endOfDay();
+  let due, newQ;
+  if (les) { // page d'une leçon : ses cartes à revoir, et toutes ses nouvelles (sans limite du jour)
+    due = []; for (const c of pool) for (const id of ids(c, o)) { const st = o.c[id]; if (st && isDue(st, now, end)) due.push({ ...c, id, r: id.endsWith("|r") }); }
+    due.sort((a, b) => o.c[a.id].due - o.c[b.id].due);
+    newQ = freshCards(o, pool, true);
+  } else { // révision du jour : toutes les cartes à revoir, puis les nouvelles du jour
+    due = dueCards(o); newQ = freshCards(o, pool || poolUpTo(arGet()), false);
   }
-  due.sort((a, b) => o.c[a.id].due - o.c[b.id].due);
-  const doneNew = o.day.d === dayKey() ? o.day.n : 0;
-  // (dans la page d'une leçon : toutes ses cartes, sans limite du jour) ; une carte inversée vient après la carte d'image
-  const nNew = les ? fresh.length : Math.max(0, o.opt.nd - doneNew) * (o.opt.rev ? 2 : 1);
-  // (dans chaque leçon : d'abord les mots en image, puis ceux à trouver dans une phrase)
-  const rank = c => (c.t * 100 + c.n) * 4 + (c.r ? 3 : hasImg(c.v) ? 0 : c.v.c ? 1 : 2);
-  const newQ = fresh.map((c, i) => [c, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(x => x[0]).slice(0, nNew);
   if (!due.length && !newQ.length) { alert(les ? "Tu as déjà vu toutes les cartes de cette leçon aujourd'hui ✓" : "Rien à revoir pour l'instant ✓"); return; }
-  FC = { due, newQ, learn: [], done: 0, total: due.length + newQ.length, cur: null, flipped: false, n: 0, les };
+  FC = { due, newQ, learn: [], done: 0, total: due.length + newQ.length, cur: null, flipped: false, n: 0, les, jour, revFirst: !les };
   warmPhotos([...due, ...newQ].map(c => c.v));
   fcUi(); fcNext();
 }
@@ -499,13 +554,13 @@ function fcUi() {
   }
   d.hidden = false; document.body.classList.add("fc-on");
 }
-function fcClose() { const d = $("fc"); if (d) d.hidden = true; document.body.classList.remove("fc-on"); FC = null; try { speechSynthesis.cancel(); } catch (_) {} if (/^#arabe/.test(location.hash) || location.hash === "") renderArabe(); }
+function fcClose() { const d = $("fc"); if (d) d.hidden = true; document.body.classList.remove("fc-on"); FC = null; arBadge(); try { speechSynthesis.cancel(); } catch (_) {} if (/^#arabe/.test(location.hash) || location.hash === "") renderArabe(); }
 function fcPick() {
   const now = Date.now();
   FC.learn.sort((a, b) => fcGet().c[a.id].due - fcGet().c[b.id].due);
   if (FC.learn.length && fcGet().c[FC.learn[0].id].due <= now) return FC.learn.shift();
-  // une nouvelle toutes les 3 révisions environ
-  if (FC.newQ.length && (!FC.due.length || FC.n % 3 === 2)) return FC.newQ.shift();
+  // révision du jour : d'abord toutes les cartes à revoir ; page d'une leçon : une nouvelle toutes les 3 révisions environ
+  if (FC.newQ.length && (!FC.due.length || (!FC.revFirst && FC.n % 3 === 2))) return FC.newQ.shift();
   if (FC.due.length) return FC.due.shift();
   if (FC.newQ.length) return FC.newQ.shift();
   if (FC.learn.length) return FC.learn.shift(); // (un peu en avance : la séance continue)
@@ -573,8 +628,10 @@ function fcGrade(g) {
   if (!FC || !FC.flipped) return;
   const c = FC.cur, o = fcGet(), was = o.c[c.id];
   o.c[c.id] = grade(was, g);
-  if (!was) { if (o.day.d !== dayKey()) o.day = { d: dayKey(), n: 0 }; if (!c.r) o.day.n++; }
-  fcSet(o);
+  if (o.day.d !== dayKey()) o.day = { d: dayKey(), n: 0, rv: 0 };
+  if (!was && !c.r) o.day.n++;
+  if (o.c[c.id].s !== "learn") o.day.rv = (o.day.rv || 0) + 1; // (carte finie pour aujourd'hui)
+  fcSet(o); arBadge();
   if (o.c[c.id].s === "learn") FC.learn.push(c); else FC.done++;
   fcNext();
 }
@@ -583,8 +640,8 @@ function fcEnd() {
   const o = fcGet(), next = Object.values(o.c).filter(s => s.due > Date.now()).sort((a, b) => a.due - b.due)[0];
   const end = el("div", "fc-end");
   end.appendChild(el("div", "fc-end-ico", "✓"));
-  end.appendChild(el("b", null, FC.les ? `Leçon ${FC.les.n} : c'est fait !` : "Fini pour aujourd'hui !"));
-  end.appendChild(el("p", null, `${FC.done} carte${FC.done > 1 ? "s" : ""} revue${FC.done > 1 ? "s" : ""}.${next ? " Les prochaines reviennent " + (next.due - Date.now() < DAYMS ? "demain" : "dans " + Math.round((next.due - Date.now()) / DAYMS) + " jours") + "." : ""}`));
+  end.appendChild(el("b", null, FC.les ? `Leçon ${FC.les.n} : c'est fait !` : "Révision du jour finie !"));
+  end.appendChild(el("p", null, `${FC.done} carte${FC.done > 1 ? "s" : ""} revue${FC.done > 1 ? "s" : ""}.${next ? " Les prochaines reviennent " + whenTxt(next.due) + "." : ""}`));
   card.appendChild(end);
   const b = el("button", "btn primary fc-show", "Terminer"); b.onclick = fcClose; acts.appendChild(b);
 }
@@ -614,6 +671,10 @@ function iaView(v, o) {
 }
 
 window.RihalArabe = { lesson, poolUpTo, grade, counts, emojiOk, speakAr, startSession };
+// la pastille de l'onglet : à l'ouverture, au retour dans l'appli, et de temps en temps (les cartes en cours d'apprentissage reviennent en quelques minutes)
+arBadge();
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { arBadge(); if (/^#arabe$/.test(location.hash) && !FC) renderArabe(); } });
+setInterval(arBadge, 5 * MIN);
 // (l'onglet a pu être demandé avant que ce fichier soit chargé)
 if (/^#arabe/.test(location.hash) && $("arabe") && !$("arabe").hidden) renderArabe();
 })();
