@@ -35,8 +35,8 @@ function poolUpTo(o) {
 const poolOf = (t, n) => { const L = lesson(t, n); return L ? L.v.map(v => ({ id: cardId(t, n, v), t, n, v })) : []; };
 
 /* ---------- répétition espacée (comme Anki : à revoir / difficile / correct / facile) ---------- */
-const fcGet = () => { try { const o = JSON.parse(localStorage.getItem(FC_LS)) || {}; o.c = o.c || {}; o.opt = { nd: 10, rev: false, voice: true, ...(o.opt || {}) }; o.day = o.day || { d: "", n: 0 }; return o; } catch (_) { return { c: {}, opt: { nd: 10, rev: false, voice: true }, day: { d: "", n: 0 } }; } };
-const fcSet = o => { try { localStorage.setItem(FC_LS, JSON.stringify(o)); } catch (_) {} };
+const fcGet = () => { try { const o = JSON.parse(localStorage.getItem(FC_LS)) || {}; o.c = o.c || {}; o.opt = { nd: 10, rev: false, voice: true, photo: true, ...(o.opt || {}) }; o.day = o.day || { d: "", n: 0 }; return o; } catch (_) { return { c: {}, opt: { nd: 10, rev: false, voice: true, photo: true }, day: { d: "", n: 0 } }; } };
+const fcSet = o => { PHOTOS = null; try { localStorage.setItem(FC_LS, JSON.stringify(o)); } catch (_) {} };
 const STEPS = [1, 10]; // minutes, pour une carte nouvelle
 function grade(st, g, now = Date.now()) {
   const s = st ? { ...st } : { s: "new", step: 0, ef: 2.5, iv: 0, lapses: 0, reps: 0 };
@@ -79,7 +79,11 @@ function counts(pool, o) {
 // une carte = image → arabe ; et, si demandé, aussi arabe → image
 const ids = (c, o) => o.opt.rev ? [c.id, c.id + "|r"] : [c.id];
 
-/* ---------- images : émoji (si l'appareil les a) ou petits dessins ---------- */
+/* ---------- images : vraie photo quand c'est possible, sinon émoji (si l'appareil l'a) ou petit dessin ----------
+   Photo : celle de l'article Wikipédia qui montre la chose (data/images.js pour le tome 1 ; pour les tomes 2 et 3, l'IA
+   donne l'article). Seulement des images libres de droits (Wikimedia Commons). Chaque carte peut changer d'image :
+   recherche sur Wikipédia et Wikimedia Commons. Les choix et les adresses sont gardés sur l'appareil, les photos
+   restent en cache pour marcher hors ligne. */
 const emo = new Map();
 function emojiOk(str) {
   if (emo.has(str)) return emo.get(str);
@@ -103,13 +107,152 @@ function emojiOk(str) {
   } catch (_) {}
   emo.set(str, ok); return ok;
 }
-const hasImg = v => !!v.i && (v.i.startsWith("svg:") ? !!MD.SVG[v.i.slice(4)] : emojiOk(v.i));
+const IMG_LS = "rihal_img_v1", IMG_T = window.MEDINE_IMG || {};
+let IMGDB = null, PHOTOS = null; // (lus une fois : appelés pour chaque carte)
+const imgDb = () => IMGDB || (IMGDB = (() => { try { const o = JSON.parse(localStorage.getItem(IMG_LS)) || {}; o.t = o.t || {}; o.u = o.u || {}; return o; } catch (_) { return { t: {}, u: {} }; } })());
+const imgSave = o => { IMGDB = o; try { localStorage.setItem(IMG_LS, JSON.stringify(o)); } catch (_) {} };
+const photosOn = () => PHOTOS != null ? PHOTOS : (PHOTOS = fcGet().opt.photo !== false);
+const titleOf = v => v.w || IMG_T[v.a] || "";
+const userPick = v => imgDb().u[v.a] || null; // { u, f } photo choisie, { e: 1 } garder l'émoji, { x: 1 } pas d'image
+function photoOf(v) {
+  if (!photosOn()) return null;
+  const db = imgDb(), p = db.u[v.a];
+  if (p) return p.u ? p : null;
+  const t = titleOf(v), r = t && db.t[t];
+  return r && r.u ? r : null;
+}
+const hasEmoji = v => !!v.i && (v.i.startsWith("svg:") ? !!MD.SVG[v.i.slice(4)] : emojiOk(v.i));
+const hasImg = v => { const p = userPick(v); if (p && p.x) return false; return !!photoOf(v) || hasEmoji(v); };
+// l'article → sa photo principale (libre de droits), par lots, une seule fois
+const WP = (lang, q) => `https://${lang}.wikipedia.org/w/api.php?` + new URLSearchParams({ action: "query", format: "json", origin: "*", ...q });
+let tQueue = new Set(), tTimer = null; const tWait = new Map();
+function needTitle(t) {
+  const r = imgDb().t[t];
+  if (r && (r.u || Date.now() - (r.at || 0) < 30 * DAYMS)) return Promise.resolve(r.u ? r : null);
+  return new Promise(res => { if (!tWait.has(t)) tWait.set(t, []); tWait.get(t).push(res); tQueue.add(t); if (!tTimer) tTimer = setTimeout(flushTitles, 40); });
+}
+async function pageImages(titles) {
+  const r = await fetch(WP("en", { prop: "pageimages", piprop: "thumbnail|name", pithumbsize: 500, pilicense: "free", redirects: 1, titles: titles.join("|") }));
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  const q = (await r.json()).query || {}, fwd = new Map(), byT = {};
+  (q.normalized || []).concat(q.redirects || []).forEach(x => fwd.set(x.from, x.to));
+  Object.values(q.pages || {}).forEach(p => { byT[p.title] = p; });
+  const out = {};
+  for (const t of titles) { let x = t; for (let k = 0; k < 3 && fwd.has(x); k++) x = fwd.get(x); const p = byT[x]; out[t] = p && p.thumbnail && p.pageimage ? { u: p.thumbnail.source, f: p.pageimage } : { x: 1 }; }
+  return out;
+}
+async function flushTitles() {
+  const all = [...tQueue]; tQueue = new Set(); tTimer = null;
+  for (let i = 0; i < all.length; i += 40) {
+    const part = all.slice(i, i + 40);
+    let got = null; try { got = await pageImages(part); } catch (_) {} // (hors ligne : on réessaiera plus tard)
+    const db = imgDb();
+    for (const t of part) {
+      const r = got && got[t]; if (r) db.t[t] = { ...r, at: Date.now() };
+      (tWait.get(t) || []).forEach(f => f(r && r.u ? r : null)); tWait.delete(t);
+    }
+    imgSave(db);
+  }
+}
+// on charge les photos de la séance à l'avance (elles restent en cache)
+function preload(u) { try { const im = new Image(); im.crossOrigin = "anonymous"; im.src = u; } catch (_) {} }
+function warmPhotos(vs) {
+  if (!photosOn() || !navigator.onLine) return;
+  const db = imgDb();
+  vs.forEach(v => { const p = db.u[v.a]; if (p) { if (p.u) preload(p.u); return; } const t = titleOf(v); if (t) needTitle(t).then(r => r && preload(r.u)); });
+}
+function emojiInto(box, v) {
+  box.textContent = ""; box.classList.remove("ph", "n1", "n2", "n3", "n5");
+  if (!v.i) { box.appendChild(el("span", "fc-noimg", v.f)); return; }
+  if (v.i.startsWith("svg:")) { box.innerHTML = MD.SVG[v.i.slice(4)] || ""; return; }
+  box.textContent = v.i;
+  const n = window.Intl && Intl.Segmenter ? [...new Intl.Segmenter("fr", { granularity: "grapheme" }).segment(v.i)].length : Array.from(v.i).length;
+  box.classList.add(n >= 5 ? "n5" : n >= 3 ? "n3" : n === 2 ? "n2" : "n1");
+}
+// une image de Wikimedia : demandée « cors » (pour la garder hors ligne), sinon normalement, sinon fail()
+function wmImg(u, alt, fail, lazy) {
+  const mk = cors => {
+    const im = new Image(); im.alt = alt || ""; im.decoding = "async"; if (lazy) im.loading = "lazy"; if (cors) im.crossOrigin = "anonymous";
+    im.onerror = () => { if (!im.isConnected) return; if (cors) im.replaceWith(mk(false)); else fail(im); };
+    im.src = u; return im;
+  };
+  return mk(true);
+}
+function photoInto(box, p, v) {
+  box.textContent = ""; box.classList.remove("n1", "n2", "n3", "n5"); box.classList.add("ph");
+  box.appendChild(wmImg(p.u, v.f, () => emojiInto(box, hasEmoji(v) ? v : { ...v, i: "" })));
+  box.dataset.f = p.f || "";
+}
 function imgEl(v, cls) {
   const box = el("div", "fc-img" + (cls ? " " + cls : ""));
-  if (v.i.startsWith("svg:")) box.innerHTML = MD.SVG[v.i.slice(4)];
-  else { box.textContent = v.i; const n = window.Intl && Intl.Segmenter ? [...new Intl.Segmenter("fr", { granularity: "grapheme" }).segment(v.i)].length : Array.from(v.i).length; box.classList.add(n >= 5 ? "n5" : n >= 3 ? "n3" : n === 2 ? "n2" : "n1"); }
+  const p = photoOf(v);
+  if (p) { photoInto(box, p, v); return box; }
+  emojiInto(box, v);
+  const t = !userPick(v) && photosOn() && titleOf(v);
+  if (t) needTitle(t).then(r => { if (r && box.isConnected && !box.classList.contains("ph")) photoInto(box, r, v); });
   return box;
 }
+// le mot en français pour chercher : « bureau (meuble) » → « bureau », « l'œil » → « œil »
+const frTerm = f => (f || "").replace(/\(.*?\)/g, "").split(/[,;]/)[0].replace(/^\s*(?:(?:les?|la|une?|des)\s+|l['’])/i, "").trim();
+async function wpSearch(lang, term) {
+  if (!term) return [];
+  const r = await fetch(WP(lang, { generator: "search", gsrsearch: term, gsrnamespace: 0, gsrlimit: 10, prop: "pageimages", piprop: "thumbnail|name", pithumbsize: 500, pilicense: "free" }));
+  const q = (await r.json()).query || {};
+  return Object.values(q.pages || {}).filter(p => p.thumbnail && p.pageimage).sort((a, b) => a.index - b.index).map(p => ({ u: p.thumbnail.source, f: p.pageimage, t: p.title }));
+}
+async function commonsSearch(term) {
+  if (!term) return [];
+  const r = await fetch("https://commons.wikimedia.org/w/api.php?" + new URLSearchParams({ action: "query", format: "json", origin: "*", generator: "search", gsrsearch: term + " filetype:bitmap", gsrnamespace: 6, gsrlimit: 14, prop: "imageinfo", iiprop: "url", iiurlwidth: 500 }));
+  const q = (await r.json()).query || {};
+  return Object.values(q.pages || {}).filter(p => p.imageinfo && p.imageinfo[0] && p.imageinfo[0].thumburl).sort((a, b) => a.index - b.index).map(p => ({ u: p.imageinfo[0].thumburl, f: p.title.replace(/^File:/, ""), t: "Commons" }));
+}
+// choisir l'image d'une carte
+function pickImage(v, done) {
+  const ov = el("div", "sheet ip"); ov.style.zIndex = "45";
+  const card = el("div", "sheet-card"); card.setAttribute("role", "dialog");
+  const head = el("div", "sheet-head"); head.appendChild(el("h2", null, "Choisir l'image"));
+  const x = el("button", "icon-btn"); x.setAttribute("aria-label", "Fermer"); x.innerHTML = '<svg viewBox="0 0 24 24"><path fill="currentColor" d="m6.4 5 5.6 5.6L17.6 5 19 6.4 13.4 12l5.6 5.6-1.4 1.4-5.6-5.6L6.4 19 5 17.6l5.6-5.6L5 6.4z"/></svg>'; head.appendChild(x);
+  const body = el("div", "sheet-body");
+  card.append(head, body); ov.appendChild(card); document.body.appendChild(ov);
+  const close = () => ov.remove();
+  x.onclick = close; ov.onclick = e => { if (e.target === ov) close(); };
+  const save = val => { const db = imgDb(); if (val) db.u[v.a] = val; else delete db.u[v.a]; imgSave(db); if (val && val.u) preload(val.u); close(); if (done) done(); };
+  const wd = el("div", "ip-word"); wd.appendChild(ar("b", null, v.a)); wd.appendChild(el("span", null, v.f)); body.appendChild(wd);
+  const form = el("form", "ip-q"); const q = el("input", "lv-q"); q.type = "search"; q.placeholder = "Chercher (en anglais, c'est souvent mieux)"; q.value = titleOf(v) || frTerm(v.f);
+  const go = el("button", "btn primary", "Chercher"); form.append(q, go); body.appendChild(form);
+  const msg = el("p", "group-f", ""); body.appendChild(msg);
+  const grid = el("div", "ip-grid"); body.appendChild(grid);
+  const opts = el("div", "ip-opts");
+  if (hasEmoji(v)) { const b = el("button", "btn", v.i.startsWith("svg:") ? "Garder le dessin" : "Garder l'émoji " + v.i); b.onclick = () => save({ e: 1 }); opts.appendChild(b); }
+  if (v.c) { const b = el("button", "btn", "Pas d'image (phrase à trou)"); b.onclick = () => save({ x: 1 }); opts.appendChild(b); }
+  if (userPick(v)) { const b = el("button", "btn ghost", "Revenir au choix de Rihal"); b.onclick = () => save(null); opts.appendChild(b); }
+  body.appendChild(opts);
+  body.appendChild(el("p", "group-f", "Images libres de droits de Wikipédia et Wikimedia Commons. Ton choix est gardé sur cet appareil."));
+  const cur = photoOf(v);
+  let run = 0;
+  const search = async (en, fr) => {
+    const my = ++run; grid.textContent = ""; msg.textContent = "Recherche…";
+    if (!navigator.onLine) { msg.textContent = "Il faut internet pour chercher des images."; return; }
+    const rs = await Promise.allSettled([wpSearch("en", en), wpSearch("fr", fr), commonsSearch(en)]);
+    if (my !== run) return;
+    const seen = new Set(), list = [];
+    // (en premier : les photos principales des articles, puis celles de Commons)
+    const [a, b, c] = rs.map(r => r.status === "fulfilled" ? r.value : []);
+    for (let i = 0; i < 12; i++) [a[i], b[i]].forEach(z => { if (z && !seen.has(z.f)) { seen.add(z.f); list.push(z); } });
+    c.forEach(z => { if (!seen.has(z.f)) { seen.add(z.f); list.push(z); } });
+    if (!list.length) { msg.textContent = rs.every(r => r.status === "rejected") ? "Pas de réponse de Wikipédia : vérifie ta connexion." : "Rien trouvé. Essaie un autre mot, en anglais si possible."; return; }
+    msg.textContent = "Touche l'image qui montre le mieux le mot.";
+    list.slice(0, 30).forEach(z => {
+      const b = el("button", "ip-th" + (cur && cur.f === z.f ? " on" : ""));
+      b.appendChild(wmImg(z.u, z.t, () => b.remove(), true)); b.appendChild(el("span", null, z.t));
+      b.onclick = () => save({ u: z.u, f: z.f });
+      grid.appendChild(b);
+    });
+  };
+  form.onsubmit = e => { e.preventDefault(); const t = q.value.trim(); if (t) search(t, t); };
+  search(titleOf(v) || frTerm(v.f), frTerm(v.f));
+}
+const commonsLink = f => "https://commons.wikimedia.org/wiki/File:" + encodeURIComponent(String(f).replace(/ /g, "_"));
 
 /* ---------- voix arabe de l'appareil ---------- */
 let arVoice = null;
@@ -205,6 +348,8 @@ function lessonPage(v, t, n) {
   v.appendChild(fiche);
   // mots
   const pool = poolOf(t, n), fc = fcGet();
+  if (Ld.src === "ia") iaFillTitles(t, n);
+  warmPhotos(pool.map(c => c.v));
   v.appendChild(el("div", "group-h", `Les mots de la leçon · ${pool.length}`));
   const go = el("button", "btn primary ar-go", "Réviser ces mots en cartes"); go.onclick = () => startSession({ pool, lesson: { t, n } }); v.appendChild(go);
   const grid = el("div", "mini-grid");
@@ -213,11 +358,12 @@ function lessonPage(v, t, n) {
     if (hasImg(c.v)) b.appendChild(imgEl(c.v, "sm")); else b.appendChild(el("span", "mini-txt", c.v.f));
     const w = ar("span", "mini-ar", c.v.a); b.appendChild(w);
     const fr = el("span", "mini-fr", c.v.f); b.appendChild(fr);
+    const ch = el("span", "mini-chg", "Changer l'image"); ch.onclick = e => { e.stopPropagation(); pickImage(c.v, renderArabe); }; b.appendChild(ch);
     b.onclick = () => { b.classList.toggle("open"); speakAr(c.v.a); };
     grid.appendChild(b);
   });
   v.appendChild(grid);
-  v.appendChild(el("p", "group-f", "Touche un mot pour l'entendre et voir sa traduction."));
+  v.appendChild(el("p", "group-f", "Touche un mot pour l'entendre, voir sa traduction et changer son image."));
   // le prof IA, sur cette leçon
   v.appendChild(el("div", "group-h", "Avec le prof IA, sur cette leçon"));
   const ga = el("div", "group");
@@ -242,7 +388,7 @@ function lessonPage(v, t, n) {
 const IA_SCHEMA = { type: "OBJECT", properties: {
   titre: { type: "STRING" }, motcle: { type: "STRING" },
   fiche: { type: "ARRAY", items: { type: "OBJECT", properties: { h: { type: "STRING" }, p: { type: "STRING" }, ex: { type: "ARRAY", items: { type: "OBJECT", properties: { ar: { type: "STRING" }, fr: { type: "STRING" } }, required: ["ar", "fr"] } } }, required: ["h", "p", "ex"] } },
-  mots: { type: "ARRAY", items: { type: "OBJECT", properties: { a: { type: "STRING" }, f: { type: "STRING" }, i: { type: "STRING" }, c: { type: "STRING" }, t: { type: "STRING" }, p: { type: "STRING" } }, required: ["a", "f", "i"] } }
+  mots: { type: "ARRAY", items: { type: "OBJECT", properties: { a: { type: "STRING" }, f: { type: "STRING" }, i: { type: "STRING" }, w: { type: "STRING" }, c: { type: "STRING" }, t: { type: "STRING" }, p: { type: "STRING" } }, required: ["a", "f", "i"] } }
 }, required: ["titre", "fiche", "mots"] };
 function iaLesson(v, t, n) {
   const box = el("div", "group"), c = el("div", "cell-box");
@@ -258,14 +404,32 @@ function iaLesson(v, t, n) {
 Prépare, pour la leçon ${n} du tome ${t} (selon le programme habituel de cette leçon dans le livre) :
 1) "titre" : le thème de la leçon en français, très court (ex. « Le verbe au présent »), et "motcle" : 1 à 3 mots arabes vocalisés qui la résument.
 2) "fiche" : 3 à 6 points de grammaire ou d'usage, chacun avec "h" (titre court en français, peut contenir de l'arabe vocalisé), "p" (explication simple en 1 ou 2 phrases, tutoiement) et "ex" (1 à 3 exemples À TOI, courts, entièrement vocalisés, avec leur traduction). Ne recopie pas le livre.
-3) "mots" : les 10 à 30 mots nouveaux importants de cette leçon, chacun avec "a" (arabe entièrement vocalisé, au singulier indéfini pour un nom), "f" (sens en français, court), "p" (pluriel vocalisé si c'est un nom, sinon ""), "i" (UN à TROIS émojis qui représentent clairement la chose, sans ambiguïté — chaîne vide si le mot est abstrait ou ne se dessine pas : verbes abstraits, particules, notions ; ne représente JAMAIS Allah, un prophète, un ange ni un être humain sacré), "c" (si "i" est vide : une petite phrase arabe vocalisée où le mot est remplacé par « … », sinon ""), "t" (traduction française de cette phrase complète, ou "").`;
+3) "mots" : les 10 à 30 mots nouveaux importants de cette leçon, chacun avec "a" (arabe entièrement vocalisé, au singulier indéfini pour un nom), "f" (sens en français, court), "p" (pluriel vocalisé si c'est un nom, sinon ""), "i" (UN à TROIS émojis qui représentent clairement la chose, sans ambiguïté — chaîne vide si le mot est abstrait ou ne se dessine pas : verbes abstraits, particules, notions ; ne représente JAMAIS Allah, un prophète, un ange ni un être humain sacré), "w" (si c'est une chose qu'on photographie — objet, animal, aliment, lieu, partie du corps : le titre EXACT de l'article Wikipédia en anglais dont la photo principale la montre, ex. "Dromedary", "Key (lock)", "Marketplace" ; sinon "" : idée, verbe, adjectif, personne, pays, nombre, couleur), "c" (si "i" est vide : une petite phrase arabe vocalisée où le mot est remplacé par « … », sinon ""), "t" (traduction française de cette phrase complète, ou "").`;
     try {
       const r = await IA.json(prompt, IA_SCHEMA, { temp: 0.3, timeout: 90000 });
-      const L = { t: String(r.titre || `Leçon ${n}`).slice(0, 80), k: r.motcle || "", f: (r.fiche || []).map(b => [b.h, b.p, (b.ex || []).map(e => [e.ar, e.fr])]), v: (r.mots || []).filter(x => x && x.a && x.f).map(x => ({ a: x.a, f: x.f, ...(x.i ? { i: x.i } : {}), ...(x.c && x.c.includes("…") ? { c: x.c, t: x.t || "" } : {}), ...(x.p ? { p: x.p } : {}) })), at: Date.now() };
+      const L = { t: String(r.titre || `Leçon ${n}`).slice(0, 80), k: r.motcle || "", f: (r.fiche || []).map(b => [b.h, b.p, (b.ex || []).map(e => [e.ar, e.fr])]), v: (r.mots || []).filter(x => x && x.a && x.f).map(x => ({ a: x.a, f: x.f, ...(x.i ? { i: x.i } : {}), ...(x.w && x.i ? { w: String(x.w).slice(0, 80) } : {}), ...(x.c && x.c.includes("…") ? { c: x.c, t: x.t || "" } : {}), ...(x.p ? { p: x.p } : {}) })), at: Date.now(), wDone: 1 };
       if (!L.f.length || !L.v.length) throw new Error("réponse incomplète");
       const g = iaGet(); g[t + ":" + n] = L; iaSet(g); renderArabe();
     } catch (e) { btn.disabled = false; msg.textContent = "Ça n'a pas marché : " + (e.message || e) + ". Réessaie."; }
   };
+}
+
+// leçons préparées avant les photos : l'IA donne, une fois, l'article Wikipédia de chaque mot qu'on peut photographier
+const wBusy = new Set();
+async function iaFillTitles(t, n) {
+  const k = t + ":" + n, L0 = iaGet()[k];
+  if (!L0 || L0.wDone || wBusy.has(k) || !IA.has() || !navigator.onLine) return;
+  const ws = L0.v.filter(x => x.i && !x.w);
+  const finish = w => { const g = iaGet(), L = g[k]; if (!L) return; if (w) L.v.forEach(x => { if (w.has(x.a)) x.w = w.get(x.a); }); L.wDone = 1; iaSet(g); };
+  if (!ws.length) { finish(null); return; }
+  wBusy.add(k);
+  try {
+    const prompt = `Pour chaque mot arabe ci-dessous (avec son sens en français), donne le titre EXACT d'un article de Wikipédia en anglais dont la photo principale montre clairement cette chose (ex. « chameau » → "Dromedary", « clé » → "Key (lock)", « marché » → "Marketplace", « ventilateur » → "Fan (machine)"). Chaîne vide si ce n'est pas une chose qu'on photographie : idée, verbe, adjectif, personne, pays, nombre, couleur, pluriel.
+Réponds en JSON : {"w": ["titre ou chaîne vide", …]} — exactement ${ws.length} titres, dans l'ordre.
+${ws.map((x, i) => `${i + 1}. ${x.a} = ${x.f}`).join("\n")}`;
+    const r = await IA.json(prompt, { type: "OBJECT", properties: { w: { type: "ARRAY", items: { type: "STRING" } } }, required: ["w"] }, { temp: 0.1, timeout: 60000 });
+    if (r && Array.isArray(r.w) && r.w.length === ws.length) finish(new Map(ws.map((x, i) => [x.a, String(r.w[i] || "").trim().slice(0, 80)])));
+  } catch (_) {} finally { wBusy.delete(k); }
 }
 
 /* ---------- Cartes ---------- */
@@ -292,7 +456,9 @@ function cardsView(v, o) {
   const sw = (lab, sub, key) => { const c = el("label", "cell plain"); const m = el("span", "c-main"); m.appendChild(el("b", null, lab)); m.appendChild(el("span", null, sub)); c.appendChild(m); const s = el("span", "switch"); const i = el("input"); i.type = "checkbox"; i.checked = !!fc.opt[key]; i.onchange = () => { const f = fcGet(); f.opt[key] = i.checked; fcSet(f); renderArabe(); }; s.appendChild(i); s.appendChild(el("i")); c.appendChild(s); g.appendChild(c); };
   sw("Aussi dans l'autre sens", "Mot arabe → image et sens : pour bien les reconnaître en lisant.", "rev");
   sw("Lire le mot à voix haute", "Avec la voix arabe de ta tablette, quand la carte se retourne.", "voice");
+  sw("Vraies photos", "Pour les objets, animaux, lieux… : la photo de Wikipédia au lieu de l'émoji (libre de droits, gardée sur l'appareil). Chaque carte peut changer d'image.", "photo");
   v.appendChild(g);
+  { const seenL = new Set(); for (const c of pool) { const L = lesson(c.t, c.n); if (L && L.src === "ia" && !L.wDone && !seenL.has(c.t + ":" + c.n)) { seenL.add(c.t + ":" + c.n); iaFillTitles(c.t, c.n); break; } } }
 }
 
 /* ---------- séance de cartes ---------- */
@@ -314,6 +480,7 @@ function startSession({ pool, lesson: les = null }) {
   const newQ = fresh.map((c, i) => [c, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(x => x[0]).slice(0, nNew);
   if (!due.length && !newQ.length) { alert(les ? "Tu as déjà vu toutes les cartes de cette leçon aujourd'hui ✓" : "Rien à revoir pour l'instant ✓"); return; }
   FC = { due, newQ, learn: [], done: 0, total: due.length + newQ.length, cur: null, flipped: false, n: 0, les };
+  warmPhotos([...due, ...newQ].map(c => c.v));
   fcUi(); fcNext();
 }
 function fcUi() {
@@ -374,16 +541,28 @@ function fcNext() {
 function fcFlip() {
   if (!FC || FC.flipped) return;
   FC.flipped = true;
+  fcBack(true);
+}
+function fcBack(first) {
   const c = FC.cur, v = c.v, card = $("fcCard"), st = fcGet().c[c.id];
   card.textContent = ""; card.onclick = null;
   const back = el("div", "fc-back");
-  if (hasImg(v)) back.appendChild(imgEl(v, "sm"));
+  if (hasImg(v)) {
+    const im = imgEl(v, "sm md"); back.appendChild(im);
+    const row = el("div", "fc-imgrow");
+    const chg = el("button", "fc-chg", "Changer l'image"); chg.onclick = e => { e.stopPropagation(); pickImage(v, () => { if (FC && FC.cur === c) fcBack(false); }); }; row.appendChild(chg);
+    const cred = el("a", "fc-credit", "Photo Wikimedia"); cred.target = "_blank"; cred.rel = "noopener"; row.appendChild(cred);
+    const upd = () => { const f = im.dataset.f; cred.hidden = !(im.classList.contains("ph") && f); if (f) cred.href = commonsLink(f); };
+    upd(); new MutationObserver(upd).observe(im, { attributes: true, childList: true });
+    back.appendChild(row);
+  } else { const chg = el("button", "fc-chg", "Ajouter une image"); chg.onclick = e => { e.stopPropagation(); pickImage(v, () => { if (FC && FC.cur === c) fcBack(false); }); }; back.appendChild(chg); }
   const w = ar("button", "fc-word", v.a); w.onclick = () => speakAr(v.a); back.appendChild(w);
   if (v.p) back.appendChild(ar("div", "fc-pl", "ج " + v.p));
   back.appendChild(el("div", "fc-fr", v.f));
   if (v.c) { back.appendChild(ar("div", "fc-ctx", filled(v))); if (v.t) back.appendChild(el("div", "fc-tr", v.t)); }
   const src = el("div", "fc-src", `Tome ${c.t} · leçon ${c.n}`); back.appendChild(src);
   card.appendChild(back);
+  if (!first) return;
   if (fcGet().opt.voice && !c.r) speakAr(v.a);
   const acts = $("fcActs"); acts.textContent = "";
   [["À revoir", 0, "g0"], ["Difficile", 1, "g1"], ["Correct", 2, "g2"], ["Facile", 3, "g3"]].forEach(([lab, g, cls]) => {
