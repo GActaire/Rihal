@@ -35,8 +35,8 @@ function poolUpTo(o) {
 const poolOf = (t, n) => { const L = lesson(t, n); return L ? L.v.map(v => ({ id: cardId(t, n, v), t, n, v })) : []; };
 
 /* ---------- répétition espacée (comme Anki : à revoir / difficile / correct / facile) ---------- */
-const fcGet = () => { try { const o = JSON.parse(localStorage.getItem(FC_LS)) || {}; o.c = o.c || {}; o.opt = { nd: 10, rev: false, voice: true, photo: true, ...(o.opt || {}) }; o.day = o.day || { d: "", n: 0 }; return o; } catch (_) { return { c: {}, opt: { nd: 10, rev: false, voice: true, photo: true }, day: { d: "", n: 0 } }; } };
-const fcSet = o => { PHOTOS = null; try { localStorage.setItem(FC_LS, JSON.stringify(o)); } catch (_) {} };
+const fcGet = () => { try { const o = JSON.parse(localStorage.getItem(FC_LS)) || {}; o.c = o.c || {}; o.opt = { nd: 10, rev: false, voice: true, ...(o.opt || {}) }; o.day = o.day || { d: "", n: 0 }; return o; } catch (_) { return { c: {}, opt: { nd: 10, rev: false, voice: true }, day: { d: "", n: 0 } }; } };
+const fcSet = o => { IMODE = null; try { localStorage.setItem(FC_LS, JSON.stringify(o)); } catch (_) {} };
 const STEPS = [1, 10]; // minutes, pour une carte nouvelle
 function grade(st, g, now = Date.now()) {
   const s = st ? { ...st } : { s: "new", step: 0, ef: 2.5, iv: 0, lapses: 0, reps: 0 };
@@ -158,23 +158,72 @@ function emojiOk(str) {
   } catch (_) {}
   emo.set(str, ok); return ok;
 }
-const IMG_LS = "rihal_img_v1", IMG_T = window.MEDINE_IMG || {};
-let IMGDB = null, PHOTOS = null; // (lus une fois : appelés pour chaque carte)
-const imgDb = () => IMGDB || (IMGDB = (() => { try { const o = JSON.parse(localStorage.getItem(IMG_LS)) || {}; o.t = o.t || {}; o.u = o.u || {}; return o; } catch (_) { return { t: {}, u: {} }; } })());
+const IMG_LS = "rihal_img_v1", IMG_T = window.MEDINE_IMG || {}, IMG_K = window.MEDINE_PICTO || {};
+let IMGDB = null, IMODE = null; // (lus une fois : appelés pour chaque carte)
+const imgDb = () => IMGDB || (IMGDB = (() => { try { const o = JSON.parse(localStorage.getItem(IMG_LS)) || {}; o.t = o.t || {}; o.p = o.p || {}; o.u = o.u || {}; return o; } catch (_) { return { t: {}, p: {}, u: {} }; } })());
 const imgSave = o => { IMGDB = o; try { localStorage.setItem(IMG_LS, JSON.stringify(o)); } catch (_) {} };
-const photosOn = () => PHOTOS != null ? PHOTOS : (PHOTOS = fcGet().opt.photo !== false);
+// les images des cartes : "picto" (pictogrammes ARASAAC, faits pour montrer le sens d'un mot), "photo" (Wikipédia), "emoji"
+const imgMode = () => IMODE || (IMODE = (() => { const o = fcGet().opt; return ["picto", "photo", "emoji"].includes(o.img) ? o.img : o.photo === false ? "emoji" : "picto"; })());
 const titleOf = v => v.w || IMG_T[v.a] || "";
-const userPick = v => imgDb().u[v.a] || null; // { u, f } photo choisie, { e: 1 } garder l'émoji, { x: 1 } pas d'image
-function photoOf(v) {
-  if (!photosOn()) return null;
+const userPick = v => imgDb().u[v.a] || null; // { u, f, src } image choisie, { e: 1 } garder l'émoji, { x: 1 } pas d'image
+const graphemes = s => window.Intl && Intl.Segmenter ? [...new Intl.Segmenter("fr", { granularity: "grapheme" }).segment(s)].map(x => x.segment) : Array.from(s);
+// drapeaux, nombres, couleurs : l'émoji montre déjà exactement le sens
+const keepEmoji = s => /[\u{1F1E6}-\u{1F1FF}]/u.test(s) || /⃣|🔟/u.test(s) || /^[🟥🟦🟩🟨🟧🟪🟫⬛⬜]+$/u.test(s);
+// le mot en français pour chercher : « bureau (meuble) » → « bureau », « l'œil » → « œil »
+const frTerm = f => (f || "").replace(/\(.*?\)/g, "").split(/[,;]/)[0].replace(/^\s*(?:(?:les?|la|une?|des)\s+|l['’])/i, "").trim();
+const NUMW = { des: 3, deux: 2, trois: 3, quatre: 4, cinq: 5, six: 6, sept: 7, huit: 8, neuf: 9, dix: 10 };
+// le pictogramme d'un mot : « fr:maison », « en:desk », « fr!:infirmière » (seulement le mot exact), « …*3 » (3 fois : un pluriel)
+function kwOf(v) {
+  if (!v.i) return ""; // (les mots qu'on ne dessine pas gardent leur phrase à trou)
+  const o = IMG_K[v.a]; if (o) return o === "keep" ? "" : o;
+  if (!v.i.startsWith("svg:") && keepEmoji(v.i)) return "";
+  if (v.w) return "en:" + v.w.replace(/\s*\(.*?\)\s*/g, " ").trim().toLowerCase(); // (tomes 2 et 3 : le mot donné par l'IA)
+  const f = (v.f || "").trim(), m = f.match(/^(des|deux|trois|quatre|cinq|six|sept|huit|neuf|dix)\s+([^,(]+)/i);
+  if (m && !v.i.startsWith("svg:") && graphemes(v.i).length >= 2) return `fr:${m[2].trim().replace(/s$/, "")}*${NUMW[m[1].toLowerCase()]}`;
+  const t = frTerm(f); return t ? "fr:" + t : "";
+}
+const parseKw = kw => { const m = (kw || "").match(/^(fr|en)(!?):(.+?)(?:\*(\d+))?$/); return m ? { lang: m[1], exact: !!m[2], term: m[3].trim(), n: m[4] ? Math.min(6, +m[4]) : 1, key: `${m[1]}${m[2]}:${m[3].trim()}` } : null; };
+const PICTO = id => `https://static.arasaac.org/pictograms/${id}/${id}_500.png`;
+// l'image de ce mot, si on la connaît déjà (sinon null : l'émoji en attendant)
+function imgOf(v) {
+  const mode = imgMode(); if (mode === "emoji") return null;
   const db = imgDb(), p = db.u[v.a];
-  if (p) return p.u ? p : null;
+  if (p) return p.u ? { n: 1, src: "wiki", ...p } : null;
+  if (mode === "picto") { const P = parseKw(kwOf(v)), r = P && db.p[P.key]; return r && r.id ? { u: PICTO(r.id), f: String(r.id), n: P.n, src: "arasaac" } : null; }
   const t = titleOf(v), r = t && db.t[t];
-  return r && r.u ? r : null;
+  return r && r.u ? { ...r, n: 1, src: "wiki" } : null;
 }
 const hasEmoji = v => !!v.i && (v.i.startsWith("svg:") ? !!MD.SVG[v.i.slice(4)] : emojiOk(v.i));
-const hasImg = v => { const p = userPick(v); if (p && p.x) return false; return !!photoOf(v) || hasEmoji(v); };
-// l'article → sa photo principale (libre de droits), par lots, une seule fois
+const hasImg = v => { const p = userPick(v); if (p && p.x) return false; return !!imgOf(v) || hasEmoji(v); };
+// ARASAAC (arasaac.org) : d'abord le mot exact, sinon la recherche ; jamais d'image marquée violente ou sexuelle
+async function arasaacList(lang, term, how) {
+  const r = await fetch(`https://api.arasaac.org/v1/pictograms/${lang}/${how}/${encodeURIComponent(term)}`);
+  if (r.status === 404) return [];
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  const j = await r.json(); return (Array.isArray(j) ? j : []).filter(p => p && p._id && !p.sex && !p.violence);
+}
+const normFr = s => (s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/œ/g, "oe").trim();
+const exactOf = (list, term) => list.find(p => (p.keywords || []).some(k => normFr(k.keyword) === normFr(term) || normFr(k.plural) === normFr(term)));
+async function arasaacFind(P) {
+  let list = await arasaacList(P.lang, P.term, "bestsearch"), hit = exactOf(list, P.term) || list[0];
+  if (!hit && !P.exact) { list = await arasaacList(P.lang, P.term, "search"); hit = exactOf(list, P.term) || list[0]; }
+  return hit ? hit._id : null;
+}
+const pWait = new Map(), pQ = []; let pRun = 0;
+function needPicto(kw) {
+  const P = parseKw(kw); if (!P) return Promise.resolve(null);
+  const r = imgDb().p[P.key], done = id => id ? { u: PICTO(id), f: String(id), n: P.n, src: "arasaac" } : null;
+  if (r && (r.id || Date.now() - (r.at || 0) < 30 * DAYMS)) return Promise.resolve(done(r.id));
+  return new Promise(res => { if (!pWait.has(P.key)) { pWait.set(P.key, []); pQ.push(P); pPump(); } pWait.get(P.key).push(id => res(done(id))); });
+}
+function pPump() {
+  while (pRun < 5 && pQ.length) {
+    const P = pQ.shift(); pRun++;
+    arasaacFind(P).then(id => { const db = imgDb(); db.p[P.key] = id ? { id, at: Date.now() } : { x: 1, at: Date.now() }; imgSave(db); return id; }, () => null) // (hors ligne : on réessaiera)
+      .then(id => { (pWait.get(P.key) || []).forEach(f => f(id)); pWait.delete(P.key); pRun--; pPump(); });
+  }
+}
+// Wikipédia (le mode « photos ») : la photo principale de l'article, par lots
 const WP = (lang, q) => `https://${lang}.wikipedia.org/w/api.php?` + new URLSearchParams({ action: "query", format: "json", origin: "*", ...q });
 let tQueue = new Set(), tTimer = null; const tWait = new Map();
 function needTitle(t) {
@@ -196,31 +245,35 @@ async function flushTitles() {
   const all = [...tQueue]; tQueue = new Set(); tTimer = null;
   for (let i = 0; i < all.length; i += 40) {
     const part = all.slice(i, i + 40);
-    let got = null; try { got = await pageImages(part); } catch (_) {} // (hors ligne : on réessaiera plus tard)
+    let got = null; try { got = await pageImages(part); } catch (_) {}
     const db = imgDb();
-    for (const t of part) {
-      const r = got && got[t]; if (r) db.t[t] = { ...r, at: Date.now() };
-      (tWait.get(t) || []).forEach(f => f(r && r.u ? r : null)); tWait.delete(t);
-    }
+    for (const t of part) { const r = got && got[t]; if (r) db.t[t] = { ...r, at: Date.now() }; (tWait.get(t) || []).forEach(f => f(r && r.u ? r : null)); tWait.delete(t); }
     imgSave(db);
   }
 }
-// on charge les photos de la séance à l'avance (elles restent en cache)
+// l'image automatique d'un mot (promesse), selon le mode
+function needImg(v) {
+  const mode = imgMode();
+  if (mode === "picto") { const kw = kwOf(v); return kw ? needPicto(kw) : Promise.resolve(null); }
+  if (mode === "photo") { const t = titleOf(v); return t ? needTitle(t).then(r => r ? { ...r, n: 1, src: "wiki" } : null) : Promise.resolve(null); }
+  return Promise.resolve(null);
+}
+// on charge les images de la séance à l'avance (elles restent en cache)
 function preload(u) { try { const im = new Image(); im.crossOrigin = "anonymous"; im.src = u; } catch (_) {} }
 function warmPhotos(vs) {
-  if (!photosOn() || !navigator.onLine) return;
+  if (imgMode() === "emoji" || !navigator.onLine) return;
   const db = imgDb();
-  vs.forEach(v => { const p = db.u[v.a]; if (p) { if (p.u) preload(p.u); return; } const t = titleOf(v); if (t) needTitle(t).then(r => r && preload(r.u)); });
+  vs.forEach(v => { const p = db.u[v.a]; if (p) { if (p.u) preload(p.u); return; } needImg(v).then(r => r && preload(r.u)); });
 }
 function emojiInto(box, v) {
-  box.textContent = ""; box.classList.remove("ph", "n1", "n2", "n3", "n5");
+  box.textContent = ""; box.classList.remove("ph", "pc", "multi", "m2", "m3", "m4", "m5", "m6", "n1", "n2", "n3", "n5"); box.dataset.src = "";
   if (!v.i) { box.appendChild(el("span", "fc-noimg", v.f)); return; }
   if (v.i.startsWith("svg:")) { box.innerHTML = MD.SVG[v.i.slice(4)] || ""; return; }
   box.textContent = v.i;
-  const n = window.Intl && Intl.Segmenter ? [...new Intl.Segmenter("fr", { granularity: "grapheme" }).segment(v.i)].length : Array.from(v.i).length;
+  const n = graphemes(v.i).length;
   box.classList.add(n >= 5 ? "n5" : n >= 3 ? "n3" : n === 2 ? "n2" : "n1");
 }
-// une image de Wikimedia : demandée « cors » (pour la garder hors ligne), sinon normalement, sinon fail()
+// une image d'un autre site : demandée « cors » (pour la garder hors ligne), sinon normalement, sinon fail()
 function wmImg(u, alt, fail, lazy) {
   const mk = cors => {
     const im = new Image(); im.alt = alt || ""; im.decoding = "async"; if (lazy) im.loading = "lazy"; if (cors) im.crossOrigin = "anonymous";
@@ -229,35 +282,42 @@ function wmImg(u, alt, fail, lazy) {
   };
   return mk(true);
 }
-function photoInto(box, p, v) {
-  box.textContent = ""; box.classList.remove("n1", "n2", "n3", "n5"); box.classList.add("ph");
-  box.appendChild(wmImg(p.u, v.f, () => emojiInto(box, hasEmoji(v) ? v : { ...v, i: "" })));
-  box.dataset.f = p.f || "";
+function picInto(box, p, v) {
+  box.textContent = ""; box.classList.remove("n1", "n2", "n3", "n5", "pc", "multi", "m2", "m3", "m4", "m5", "m6"); box.classList.add("ph");
+  if (p.src === "arasaac") box.classList.add("pc");
+  const n = Math.max(1, Math.min(6, p.n || 1)); if (n > 1) box.classList.add("multi", "m" + n); // (un pluriel : le dessin plusieurs fois)
+  let failed = false; const fail = () => { if (failed) return; failed = true; emojiInto(box, hasEmoji(v) ? v : { ...v, i: "" }); };
+  for (let k = 0; k < n; k++) box.appendChild(wmImg(p.u, v.f, fail));
+  box.dataset.src = p.src || ""; box.dataset.f = p.f || "";
 }
 function imgEl(v, cls) {
   const box = el("div", "fc-img" + (cls ? " " + cls : ""));
-  const p = photoOf(v);
-  if (p) { photoInto(box, p, v); return box; }
+  const p = imgOf(v);
+  if (p) { picInto(box, p, v); return box; }
   emojiInto(box, v);
-  const t = !userPick(v) && photosOn() && titleOf(v);
-  if (t) needTitle(t).then(r => { if (r && box.isConnected && !box.classList.contains("ph")) photoInto(box, r, v); });
+  if (!userPick(v)) needImg(v).then(r => { if (r && box.isConnected && !box.classList.contains("ph")) picInto(box, r, v); });
   return box;
 }
-// le mot en français pour chercher : « bureau (meuble) » → « bureau », « l'œil » → « œil »
-const frTerm = f => (f || "").replace(/\(.*?\)/g, "").split(/[,;]/)[0].replace(/^\s*(?:(?:les?|la|une?|des)\s+|l['’])/i, "").trim();
 async function wpSearch(lang, term) {
   if (!term) return [];
   const r = await fetch(WP(lang, { generator: "search", gsrsearch: term, gsrnamespace: 0, gsrlimit: 10, prop: "pageimages", piprop: "thumbnail|name", pithumbsize: 500, pilicense: "free" }));
   const q = (await r.json()).query || {};
-  return Object.values(q.pages || {}).filter(p => p.thumbnail && p.pageimage).sort((a, b) => a.index - b.index).map(p => ({ u: p.thumbnail.source, f: p.pageimage, t: p.title }));
+  return Object.values(q.pages || {}).filter(p => p.thumbnail && p.pageimage).sort((a, b) => a.index - b.index).map(p => ({ u: p.thumbnail.source, f: p.pageimage, t: p.title, src: "wiki" }));
 }
 async function commonsSearch(term) {
   if (!term) return [];
   const r = await fetch("https://commons.wikimedia.org/w/api.php?" + new URLSearchParams({ action: "query", format: "json", origin: "*", generator: "search", gsrsearch: term + " filetype:bitmap", gsrnamespace: 6, gsrlimit: 14, prop: "imageinfo", iiprop: "url", iiurlwidth: 500 }));
   const q = (await r.json()).query || {};
-  return Object.values(q.pages || {}).filter(p => p.imageinfo && p.imageinfo[0] && p.imageinfo[0].thumburl).sort((a, b) => a.index - b.index).map(p => ({ u: p.imageinfo[0].thumburl, f: p.title.replace(/^File:/, ""), t: "Commons" }));
+  return Object.values(q.pages || {}).filter(p => p.imageinfo && p.imageinfo[0] && p.imageinfo[0].thumburl).sort((a, b) => a.index - b.index).map(p => ({ u: p.imageinfo[0].thumburl, f: p.title.replace(/^File:/, ""), t: "Commons", src: "wiki" }));
 }
-// choisir l'image d'une carte
+async function pictoSearch(lang, term) {
+  if (!term) return [];
+  const [a, b] = await Promise.all([arasaacList(lang, term, "bestsearch").catch(() => []), arasaacList(lang, term, "search").catch(() => [])]);
+  const seen = new Set(), out = [];
+  [...a, ...b].forEach(p => { if (seen.has(p._id)) return; seen.add(p._id); out.push({ u: PICTO(p._id), f: String(p._id), t: ((p.keywords || [])[0] || {}).keyword || "", src: "arasaac" }); });
+  return out;
+}
+// choisir l'image d'une carte : d'abord des pictogrammes, puis des photos
 function pickImage(v, done) {
   const ov = el("div", "sheet ip"); ov.style.zIndex = "45";
   const card = el("div", "sheet-card"); card.setAttribute("role", "dialog");
@@ -267,43 +327,46 @@ function pickImage(v, done) {
   card.append(head, body); ov.appendChild(card); document.body.appendChild(ov);
   const close = () => ov.remove();
   x.onclick = close; ov.onclick = e => { if (e.target === ov) close(); };
+  const P0 = parseKw(kwOf(v));
   const save = val => { const db = imgDb(); if (val) db.u[v.a] = val; else delete db.u[v.a]; imgSave(db); if (val && val.u) preload(val.u); close(); if (done) done(); };
   const wd = el("div", "ip-word"); wd.appendChild(ar("b", null, v.a)); wd.appendChild(el("span", null, v.f)); body.appendChild(wd);
-  const form = el("form", "ip-q"); const q = el("input", "lv-q"); q.type = "search"; q.placeholder = "Chercher (en anglais, c'est souvent mieux)"; q.value = titleOf(v) || frTerm(v.f);
+  const form = el("form", "ip-q"); const q = el("input", "lv-q"); q.type = "search"; q.placeholder = "Chercher (en français ou en anglais)"; q.value = frTerm(v.f);
   const go = el("button", "btn primary", "Chercher"); form.append(q, go); body.appendChild(form);
   const msg = el("p", "group-f", ""); body.appendChild(msg);
-  const grid = el("div", "ip-grid"); body.appendChild(grid);
+  const gh1 = el("div", "group-h", "Pictogrammes"), grid1 = el("div", "ip-grid pc"), gh2 = el("div", "group-h", "Photos"), grid2 = el("div", "ip-grid");
+  body.append(gh1, grid1, gh2, grid2);
   const opts = el("div", "ip-opts");
   if (hasEmoji(v)) { const b = el("button", "btn", v.i.startsWith("svg:") ? "Garder le dessin" : "Garder l'émoji " + v.i); b.onclick = () => save({ e: 1 }); opts.appendChild(b); }
   if (v.c) { const b = el("button", "btn", "Pas d'image (phrase à trou)"); b.onclick = () => save({ x: 1 }); opts.appendChild(b); }
   if (userPick(v)) { const b = el("button", "btn ghost", "Revenir au choix de Rihal"); b.onclick = () => save(null); opts.appendChild(b); }
   body.appendChild(opts);
-  body.appendChild(el("p", "group-f", "Images libres de droits de Wikipédia et Wikimedia Commons. Ton choix est gardé sur cet appareil."));
-  const cur = photoOf(v);
+  body.appendChild(el("p", "group-f", "Pictogrammes : Sergio Palao, ARASAAC (arasaac.org), gouvernement d'Aragon, licence CC BY-NC-SA. Photos libres de droits de Wikipédia et Wikimedia Commons. Ton choix est gardé sur cet appareil."));
+  const cur = imgOf(v);
+  const thumb = (z, grid) => {
+    const b = el("button", "ip-th" + (z.src === "arasaac" ? " pc" : "") + (cur && cur.u === z.u ? " on" : ""));
+    b.appendChild(wmImg(z.u, z.t, () => b.remove(), true)); if (z.t) b.appendChild(el("span", null, z.t));
+    b.onclick = () => save({ u: z.u, f: z.f, src: z.src, n: z.src === "arasaac" && P0 ? P0.n : 1 });
+    grid.appendChild(b);
+  };
   let run = 0;
-  const search = async (en, fr) => {
-    const my = ++run; grid.textContent = ""; msg.textContent = "Recherche…";
+  const search = async (fr, en) => {
+    const my = ++run; grid1.textContent = ""; grid2.textContent = ""; msg.textContent = "Recherche…";
     if (!navigator.onLine) { msg.textContent = "Il faut internet pour chercher des images."; return; }
-    const rs = await Promise.allSettled([wpSearch("en", en), wpSearch("fr", fr), commonsSearch(en)]);
+    const rs = await Promise.allSettled([pictoSearch("fr", fr), en && en !== fr ? pictoSearch("en", en) : Promise.resolve([]), wpSearch("fr", fr), wpSearch("en", en || fr), commonsSearch(en || fr)]);
     if (my !== run) return;
-    const seen = new Set(), list = [];
-    // (en premier : les photos principales des articles, puis celles de Commons)
-    const [a, b, c] = rs.map(r => r.status === "fulfilled" ? r.value : []);
-    for (let i = 0; i < 12; i++) [a[i], b[i]].forEach(z => { if (z && !seen.has(z.f)) { seen.add(z.f); list.push(z); } });
-    c.forEach(z => { if (!seen.has(z.f)) { seen.add(z.f); list.push(z); } });
-    if (!list.length) { msg.textContent = rs.every(r => r.status === "rejected") ? "Pas de réponse de Wikipédia : vérifie ta connexion." : "Rien trouvé. Essaie un autre mot, en anglais si possible."; return; }
-    msg.textContent = "Touche l'image qui montre le mieux le mot.";
-    list.slice(0, 30).forEach(z => {
-      const b = el("button", "ip-th" + (cur && cur.f === z.f ? " on" : ""));
-      b.appendChild(wmImg(z.u, z.t, () => b.remove(), true)); b.appendChild(el("span", null, z.t));
-      b.onclick = () => save({ u: z.u, f: z.f });
-      grid.appendChild(b);
-    });
+    const [pf, pe, wf, we, cm] = rs.map(r => r.status === "fulfilled" ? r.value : []);
+    const seen = new Set(), uniq = l => l.filter(z => !seen.has(z.u) && seen.add(z.u));
+    const pics = uniq([...pf, ...pe]).slice(0, 24), photos = [];
+    for (let i = 0; i < 12; i++) [wf[i], we[i]].forEach(z => { if (z && !seen.has(z.u)) { seen.add(z.u); photos.push(z); } });
+    uniq(cm).forEach(z => photos.push(z));
+    pics.forEach(z => thumb(z, grid1)); photos.slice(0, 18).forEach(z => thumb(z, grid2));
+    gh1.hidden = !pics.length; gh2.hidden = !photos.length;
+    msg.textContent = pics.length + photos.length ? "Touche l'image qui montre le mieux le sens du mot." : rs.every(r => r.status === "rejected") ? "Pas de réponse : vérifie ta connexion." : "Rien trouvé. Essaie un autre mot (en anglais, c'est parfois mieux).";
   };
   form.onsubmit = e => { e.preventDefault(); const t = q.value.trim(); if (t) search(t, t); };
-  search(titleOf(v) || frTerm(v.f), frTerm(v.f));
+  search(P0 && P0.lang === "fr" ? P0.term : frTerm(v.f), P0 && P0.lang === "en" ? P0.term : (titleOf(v) || "").replace(/\s*\(.*?\)/g, ""));
 }
-const commonsLink = f => "https://commons.wikimedia.org/wiki/File:" + encodeURIComponent(String(f).replace(/ /g, "_"));
+const creditOf = p => p && p.src === "arasaac" ? ["Picto ARASAAC", "https://arasaac.org"] : p && p.f ? ["Photo Wikimedia", "https://commons.wikimedia.org/wiki/File:" + encodeURIComponent(String(p.f).replace(/ /g, "_"))] : null;
 
 /* ---------- voix arabe de l'appareil ---------- */
 let arVoice = null;
@@ -518,8 +581,16 @@ function cardsView(v, o) {
   const sw = (lab, sub, key) => { const c = el("label", "cell plain"); const m = el("span", "c-main"); m.appendChild(el("b", null, lab)); m.appendChild(el("span", null, sub)); c.appendChild(m); const s = el("span", "switch"); const i = el("input"); i.type = "checkbox"; i.checked = !!fc.opt[key]; i.onchange = () => { const f = fcGet(); f.opt[key] = i.checked; fcSet(f); renderArabe(); }; s.appendChild(i); s.appendChild(el("i")); c.appendChild(s); g.appendChild(c); };
   sw("Aussi dans l'autre sens", "Mot arabe → image et sens : pour bien les reconnaître en lisant.", "rev");
   sw("Lire le mot à voix haute", "Avec la voix arabe de ta tablette, quand la carte se retourne.", "voice");
-  sw("Vraies photos", "Pour les objets, animaux, lieux… : la photo de Wikipédia au lieu de l'émoji (libre de droits, gardée sur l'appareil). Chaque carte peut changer d'image.", "photo");
   v.appendChild(g);
+  // les images des cartes
+  v.appendChild(el("div", "group-h", "Images des cartes"));
+  const gi = el("div", "group"), ci = el("div", "cell-box");
+  const mode = imgMode(), si = el("div", "seg");
+  [["picto", "Pictogrammes"], ["photo", "Photos"], ["emoji", "Émojis"]].forEach(([k, lab]) => { const b = el("button", k === mode ? "on" : null, lab); b.onclick = () => { const f = fcGet(); f.opt.img = k; delete f.opt.photo; fcSet(f); renderArabe(); }; si.appendChild(b); });
+  ci.appendChild(si);
+  ci.appendChild(el("p", "group-f", mode === "picto" ? "Des dessins faits pour montrer le sens d'un mot, même « grand », « ouvert » ou « il est allé » (ARASAAC). Un pluriel montre le dessin plusieurs fois. Les drapeaux, nombres et couleurs gardent leur émoji." : mode === "photo" ? "La photo principale de l'article Wikipédia, pour les objets, animaux et lieux. Parfois moins claire qu'un pictogramme." : "Les émojis de l'appareil seulement (rien à charger)."));
+  ci.appendChild(el("p", "group-f", "Une image ne colle pas au sens ? Retourne la carte, puis « Changer l'image ». Pictogrammes : Sergio Palao, ARASAAC (arasaac.org), gouvernement d'Aragon, licence CC BY-NC-SA."));
+  gi.appendChild(ci); v.appendChild(gi);
   { const seenL = new Set(); for (const c of pool) { const L = lesson(c.t, c.n); if (L && L.src === "ia" && !L.wDone && !seenL.has(c.t + ":" + c.n)) { seenL.add(c.t + ":" + c.n); iaFillTitles(c.t, c.n); break; } } }
 }
 
@@ -608,8 +679,8 @@ function fcBack(first) {
     const im = imgEl(v, "sm md"); back.appendChild(im);
     const row = el("div", "fc-imgrow");
     const chg = el("button", "fc-chg", "Changer l'image"); chg.onclick = e => { e.stopPropagation(); pickImage(v, () => { if (FC && FC.cur === c) fcBack(false); }); }; row.appendChild(chg);
-    const cred = el("a", "fc-credit", "Photo Wikimedia"); cred.target = "_blank"; cred.rel = "noopener"; row.appendChild(cred);
-    const upd = () => { const f = im.dataset.f; cred.hidden = !(im.classList.contains("ph") && f); if (f) cred.href = commonsLink(f); };
+    const cred = el("a", "fc-credit"); cred.target = "_blank"; cred.rel = "noopener"; row.appendChild(cred);
+    const upd = () => { const c = im.classList.contains("ph") && creditOf({ src: im.dataset.src, f: im.dataset.f }); cred.hidden = !c; if (c) { cred.textContent = c[0]; cred.href = c[1]; } };
     upd(); new MutationObserver(upd).observe(im, { attributes: true, childList: true });
     back.appendChild(row);
   } else { const chg = el("button", "fc-chg", "Ajouter une image"); chg.onclick = e => { e.stopPropagation(); pickImage(v, () => { if (FC && FC.cur === c) fcBack(false); }); }; back.appendChild(chg); }

@@ -601,6 +601,18 @@ details.more[open]{display:flex;flex-direction:column;gap:10px}
 .fc-img.ph.sm{width:64px;height:64px;aspect-ratio:auto;border-radius:12px}
 .fc-img.ph.md{width:min(52vw,190px);height:auto;aspect-ratio:4/3;border-radius:16px}
 .fc-noimg{font:600 22px var(--f-ui);color:var(--muted)}
+.fc-img.ph.pc{width:min(64vw,270px);aspect-ratio:1;background:#fff;padding:10px}
+.fc-img.ph.pc img{object-fit:contain}
+.fc-img.ph.md.pc{width:min(44vw,170px);aspect-ratio:1;padding:6px}
+.fc-img.ph.sm.pc{padding:3px}
+.fc-img.ph.multi{display:flex;flex-wrap:wrap;align-content:center;justify-content:center;gap:4px;aspect-ratio:auto;min-height:90px}
+.fc-img.ph.multi img{width:calc(33.3% - 4px);height:auto;aspect-ratio:1;object-fit:contain}
+.fc-img.ph.multi.m2 img,.fc-img.ph.multi.m4 img{width:calc(50% - 4px)}
+.fc-img.ph.sm.multi{min-height:0;gap:1px;padding:2px}
+.ex .fc-img.ph.pc{width:min(52vw,210px)}
+.ip-grid.pc .ip-th,.ip-th.pc{background:#fff}
+.ip-th.pc img{object-fit:contain;padding:6px}
+.ip-th.pc span{color:#fff}
 .fc-img.sm .fc-noimg{font-size:12.5px}
 .fc-imgrow{display:flex;gap:12px;align-items:center;justify-content:center;margin-top:-4px}
 .fc-chg{border:0;background:none;color:var(--accent);font:600 13px var(--f-ui);cursor:pointer;padding:4px 6px}
@@ -811,8 +823,8 @@ body.fc-on{overflow:hidden}
 <script src="app.js?v=24"></script>
 <script src="ia.js?v=21"></script>
 <script src="data/medine.js?v=20"></script>
-<script src="data/images.js?v=1"></script>
-<script src="arabe.js?v=23"></script>
+<script src="data/images.js?v=2"></script>
+<script src="arabe.js?v=24"></script>
 <script src="ecrit.js?v=1"></script>
 </body>
 </html>
