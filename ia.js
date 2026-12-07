@@ -55,42 +55,66 @@ const IA = (() => {
 
 /* ---------- mot à mot du Coran en français ---------- */
 const WFR = new Map(); // "s:a" -> [traductions] (ou une promesse)
-const WFR_SCHEMA = { type: "OBJECT", properties: { v: { type: "ARRAY", items: { type: "OBJECT", properties: { n: { type: "INTEGER" }, fr: { type: "ARRAY", items: { type: "STRING" } } }, required: ["n", "fr"] } } }, required: ["v"] };
+const WFR_SCHEMA = { type: "OBJECT", properties: { v: { type: "ARRAY", items: { type: "OBJECT", properties: { n: { type: "INTEGER" }, w: { type: "ARRAY", items: { type: "OBJECT", properties: { i: { type: "INTEGER" }, fr: { type: "STRING" } }, required: ["i", "fr"] } } }, required: ["n", "w"] } } }, required: ["v"] };
+// analyse grammaticale de chaque mot (Quranic Arabic Corpus, déjà utilisée par la reconnaissance) : lemme, préfixes, suffixes
+let MORPHO = null;
+const morpho = () => MORPHO || (MORPHO = fetch("data/morpho.json?v=20").then(r => r.ok ? r.json() : null).catch(() => null));
+const POS = { N: "nom", V: "verbe", P: "particule" };
+function morphTxt(m) {
+  if (!m) return "";
+  const [root, lem, pos, feat, pre, suf] = m.split("|"), f = feat || "", bits = [];
+  if (lem) bits.push(`lemme ${lem}`);
+  bits.push(/PRON/.test(f) ? "pronom" : POS[pos] || pos);
+  if (/IMPF/.test(f)) bits.push("inaccompli"); else if (/PERF/.test(f)) bits.push("accompli"); else if (/IMPV/.test(f)) bits.push("impératif");
+  if (/PASS/.test(f)) bits.push("passif");
+  if (/ACT_PCPL/.test(f)) bits.push("participe actif"); else if (/PASS_PCPL/.test(f)) bits.push("participe passif");
+  const per = (f.match(/\b([123])(MS|FS|MD|FD|MP|FP|M|F|D|P|S)\b/) || [])[0]; if (per) bits.push(per);
+  const parts = x => (x || "").split(/[+,]/).filter(Boolean);
+  if (parts(pre).length) bits.push(`collé devant : ${parts(pre).join(" + ")}`);
+  if (parts(suf).length) bits.push(`collé derrière : ${parts(suf).join(" + ")}`);
+  if (root) bits.push(`racine ${root}`);
+  return bits.join(", ");
+}
 // traduction française mot à mot du verset vi de la sourate ouverte (et de quelques suivants, en une seule demande)
 async function wbwFr(vi) {
   const { S, dbGet, dbPut, loadFr, frText, disp } = window.RihalUI;
   if (!S || !S.v[vi]) return null;
   const V = S.v[vi], s = +V.k.slice(0, 3), k = s + ":" + V.n;
   if (WFR.has(k)) return WFR.get(k);
-  const hit = await dbGet("wfr1:" + k);
+  const hit = await dbGet("wfr2:" + k);
   if (hit && hit.length === V.w.length) { WFR.set(k, hit); return hit; }
   if (!IA.has()) return null;
   // ce verset, puis les suivants pas encore traduits (≈ 70 mots par demande)
   const batch = []; let words = 0;
   for (let j = vi; j < S.v.length && words < 70; j++) {
     const W = S.v[j]; if (+W.k.slice(0, 3) !== s) break;
-    const kk = s + ":" + W.n; if (j > vi && (WFR.has(kk) || await dbGet("wfr1:" + kk))) break;
+    const kk = s + ":" + W.n; if (j > vi && (WFR.has(kk) || await dbGet("wfr2:" + kk))) break;
     batch.push(j); words += W.w.length;
   }
   const p = (async () => {
-    const fr = await loadFr(s).catch(() => null);
+    const [fr, mo] = await Promise.all([loadFr(s).catch(() => null), morpho()]);
     const lines = batch.map(j => {
-      const W = S.v[j], t = fr && fr.find(x => x.n === W.n);
-      return `[${s}:${W.n}] traduction du verset : « ${t ? frText(t.t) : "?"} »\nmots : ${W.w.map((x, i) => `${i + 1}. ${disp(x[0])}${x[3] ? " (" + x[3] + ")" : ""}`).join(" | ")}`;
+      const W = S.v[j], t = fr && fr.find(x => x.n === W.n), M = mo && mo[s - 1] && mo[s - 1][W.n - 1];
+      const ws = W.w.map((x, i) => `  ${i + 1}. ${disp(x[0])}${x[3] ? ` — anglais : « ${x[3]} »` : ""}${M && M[i] ? ` — ${morphTxt(M[i])}` : ""}`).join("\n");
+      return `Verset ${s}:${W.n} (${W.w.length} mots)\nsens du verset (Rachid Maach) : « ${t ? frText(t.t) : "?"} »\n${ws}`;
     }).join("\n\n");
-    const prompt = `Tu traduis le Coran mot à mot en français pour un francophone qui apprend l'arabe et mémorise ces versets.
-Pour chaque verset, donne la traduction française de CHAQUE mot arabe, dans l'ordre : exactement une traduction par mot numéroté (jamais de fusion ni d'oubli).
-- Traduction courte (1 à 5 mots), au plus près du sens du mot dans ce verset, en accord avec la traduction française du verset donnée (Rachid Maach).
-- Inclus les petits mots collés (وَ « et », فَ « alors », بِ « par / avec », لِ « pour », كَ « comme ») et les pronoms collés (ـهُمْ « eux, leur »…).
-- La glose anglaise entre parenthèses peut t'aider. Pas de commentaire.
-Réponds en JSON : {"v": [{"n": numéro du verset, "fr": ["…", "…"]}]}.
+    const prompt = `Tu fais le mot à mot du Coran en français, pour un francophone qui apprend l'arabe et veut savoir exactement ce que veut dire CHAQUE mot arabe.
+Règle principale : sous chaque mot arabe, mets ce que CE mot-là veut dire, pas le morceau de la phrase française qui tombe à la même place. L'ordre des mots arabes n'est pas celui du français (verbe avant le sujet, complément avant le verbe, adjectif après le nom…) : ne décale jamais un sens vers le mot voisin.
+- Traduis chaque mot seul, en 1 à 5 mots, au sens qu'il a dans ce verset. Le sens du verset sert seulement à choisir le bon sens du mot.
+- Ce qui est collé au mot fait partie de sa traduction : وَ « et », فَ « alors », بِ « par, avec », لِ « pour, à », كَ « comme », الـ « le, la », سَـ « va… », et les pronoms collés (ـهُ « le, lui, son », ـهُمْ « eux, leur », ـكَ « toi, ton », ـنَا « nous, notre »…). Exemple : بِسْمِ = « au nom », لِلَّهِ = « à Allah », نَعْبُدُ = « nous adorons », إِيَّاكَ = « toi (seul) ».
+- Verbe : garde la personne (« ils ont cru », « nous adorons », « crains »). Pas de mot ajouté qui n'est dans aucun mot arabe.
+- L'analyse grammaticale et la glose anglaise donnent le sens exact de chaque mot : appuie-toi dessus.
+- Exactement une entrée par mot, avec son numéro i. Pas de commentaire.
+Réponds en JSON : {"v": [{"n": numéro du verset, "w": [{"i": 1, "fr": "…"}, …]}]}.
 
 ${lines}`;
     try {
       const r = await IA.json(prompt, WFR_SCHEMA, { temp: 0.1 });
       for (const j of batch) {
         const W = S.v[j], got = (r.v || []).find(x => +x.n === W.n);
-        if (got && Array.isArray(got.fr) && got.fr.length === W.w.length) { const kk = s + ":" + W.n; WFR.set(kk, got.fr); dbPut("wfr1:" + kk, got.fr); }
+        if (!got || !Array.isArray(got.w)) continue;
+        const out = W.w.map((_, i) => { const e = got.w.find(z => +z.i === i + 1); return e && typeof e.fr === "string" ? e.fr.trim() : null; });
+        if (out.every(Boolean)) { const kk = s + ":" + W.n; WFR.set(kk, out); dbPut("wfr2:" + kk, out); }
       }
     } catch (e) { WFR.delete(k); throw e; }
     return WFR.get(k) || null;

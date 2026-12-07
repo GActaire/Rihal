@@ -297,8 +297,14 @@ function renderHome() {
   const grid = $("grid"); grid.textContent = "";
   chapters.filter(c => !q || String(c.id) === q || norm(c.n).includes(nq) || norm(c.fr).includes(nq) || (c.a || "").includes(q)).forEach(c => grid.appendChild(tile(c)));
   if (!grid.children.length) grid.appendChild(el("p", "empty", "Aucune sourate ne correspond."));
-  const last = store.get("last", null), r = $("resume");
-  if (last && chapters[last.s - 1]) {
+  const last = store.get("last", null), r = $("resume"), lc = (store.get("lv", {}) || {}).cur;
+  if (lc && !lc.off && chapters[lc.s - 1]) { // apprentissage en cours : on y revient directement
+    const c = chapters[lc.s - 1];
+    r.hidden = false; r.textContent = "";
+    const t = el("span"); t.appendChild(el("span", "rs-k", "Reprendre l'apprentissage")); t.appendChild(el("b", null, `${c.n}, verset ${lc.a}`));
+    r.appendChild(t); r.appendChild(el("span", "ar-name", c.a || ""));
+    r.onclick = () => lvGo(c.id, lc.a);
+  } else if (last && chapters[last.s - 1]) {
     const c = chapters[last.s - 1];
     r.hidden = false; r.textContent = "";
     const t = el("span"); t.appendChild(el("span", "rs-k", "Reprendre")); t.appendChild(el("b", null, `${c.n}, verset ${last.v + 1}`));
@@ -367,6 +373,7 @@ async function openSurah(id, calib) {
   if (keep && rec) beginLocated();
   else if (pendingStart && !calibMode) { pendingStart = false; startRec(); }
   if (pendingL && pendingL.s === id && !calibMode && !H) { const a = pendingL.a; pendingL = null; startLearn(Math.max(0, Math.min(S.v.length - 1, a - 1))); }
+  else if (!calibMode && !H) { const lc = (store.get("lv", {}) || {}).cur; if (lc && !lc.off && lc.s === id) startLearn(Math.max(0, Math.min(S.v.length - 1, lc.a - 1))); } // appli quittée en plein apprentissage : on reprend
   $("learnBtn").classList.toggle("on", !!(H && H.mode === "verset")); $("learnBtn").disabled = calibMode || !!(H && H.mode !== "verset");
 }
 function updateRecChip() { $("recLbl").textContent = recInfo(settings().rec).short; }
@@ -2049,7 +2056,8 @@ function lvChainStart(vi) {
   }
   return j;
 }
-function lvSave() { const o = lvGet(); o.p = { s: S.id, a: S.v[H.from].n, nr: H.nr, nm: H.nm, nc: H.nc, n0: H.n0, read: H.plan.read, mem: H.plan.mem, chain: H.plan.chain }; lvSet(o); }
+// progression de chaque verset en cours (gardée sur l'appareil : on reprend là où on s'était arrêté, même après avoir quitté)
+function lvSave() { const o = lvGet(); o.pp = o.pp || {}; o.pp[S.id] = o.pp[S.id] || {}; o.pp[S.id][S.v[H.from].n] = { nr: H.nr, nm: H.nm, nc: H.nc, n0: H.n0, read: H.plan.read, mem: H.plan.mem, chain: H.plan.chain, d: dstr() }; delete o.p; lvSet(o); }
 // prépare le verset vi (plan, progression, rappel)
 function lvSetup(vi) {
   const o = lvGet(), V = S.v[vi], today = dstr();
@@ -2057,10 +2065,11 @@ function lvSetup(vi) {
   H.plan.chain = H.c0 < vi ? (vi - H.c0 >= 5 ? 1 : 2) : 0; H.plan.chain0 = H.plan.chain;
   H.nr = H.nm = H.nc = H.n0 = 0; H.need0 = 0; H.n = lvCount(S.id, V.n); H.phase = null; H.fb = null;
   H.listens = 0; H.hints = new Set(); H.again = false; H.againAt = null; H.free = null;
+  o.cur = { s: S.id, a: V.n, t: Date.now() }; lvSet(o);
   if (lvOk(S.id, V.n, o)) { H.nr = H.plan.read; H.nm = H.plan.mem; H.nc = H.plan.chain; }
   else {
-    const p = o.p;
-    if (p && p.s === S.id && p.a === V.n) { H.nr = p.nr || 0; H.nm = p.nm || 0; H.nc = p.nc || 0; H.n0 = p.n0 || 0; H.plan.read = Math.max(H.plan.read, p.read || 0); H.plan.mem = Math.max(H.plan.mem, p.mem || 0); H.plan.chain = Math.max(H.plan.chain, p.chain || 0); }
+    const p = ((o.pp || {})[S.id] || {})[V.n] || (o.p && o.p.s === S.id && o.p.a === V.n ? o.p : null);
+    if (p) { H.nr = p.nr || 0; H.nm = p.nm || 0; H.nc = p.nc || 0; H.n0 = p.n0 || 0; H.plan.read = Math.max(H.plan.read, p.read || 0); H.plan.mem = Math.max(H.plan.mem, p.mem || 0); H.plan.chain = Math.max(H.plan.chain, p.chain || 0); }
     // rappel : les versets d'avant ont été appris un autre jour, et on ne les a pas encore récités aujourd'hui
     const ok = o.ok[S.id] || {};
     if (H.c0 < vi && o.rap[S.id] !== today && !H.nr && !H.nm) {
@@ -2076,7 +2085,7 @@ function lvApplyPhase() {
   H.phase = ph; H.step = ph === 1 || ph === 4 ? 1 : 2;
   H.link = ph === 0 || ph === 3 ? H.c0 : H.from;
   H.chainTo = ph === 0 ? H.from - 1 : H.from;
-  if (ph === 4) { const o = lvGet(); if (!lvOk(S.id, S.v[H.from].n, o)) { o.ok[S.id] = o.ok[S.id] || {}; o.ok[S.id][S.v[H.from].n] = dstr(); if (o.p && o.p.s === S.id) delete o.p; lvSet(o); } }
+  if (ph === 4) { const o = lvGet(); if (!lvOk(S.id, S.v[H.from].n, o)) { o.ok[S.id] = o.ok[S.id] || {}; o.ok[S.id][S.v[H.from].n] = dstr(); if (o.pp && o.pp[S.id]) delete o.pp[S.id][S.v[H.from].n]; if (o.p && o.p.s === S.id) delete o.p; lvSet(o); } }
   return was != null && was !== ph;
 }
 function startLearn(vi) {
@@ -2094,6 +2103,7 @@ function lvStartMsg() {
 }
 function lvExit() {
   stopAll(); const vi = H ? H.from : cur;
+  { const o = lvGet(); if (o.cur) { o.cur.off = true; lvSet(o); } } // « Terminer » : on ne relance pas le mode tout seul (la reprise reste proposée)
   H = null; resetRange(); markRange(); hifzBar(); $("pages").classList.remove("masked"); $("learnBtn").classList.remove("on");
   for (let i = 0; i < results.length; i++) if (results[i]) markVerse(i);
   selectVerse(vi, false); setStatus("Touche le micro et récite : Rihal reconnaît le verset tout seul.");
@@ -3402,4 +3412,6 @@ window.__vx = { VX, AS, pause: () => vxPause(), diag: () => asrDiag, reco: m => 
 // ce dont ont besoin ia.js (mot à mot en français) et arabe.js (onglet Arabe)
 window.RihalUI = { $, el, elr, store, arGet, arSet, AR_ACTS, dbGet, dbPut, loadFr, frText, disp, get S() { return S; } };
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+// demander au navigateur de ne pas effacer les données de Rihal (progression, comptes) quand l'appareil manque de place
+try { if (navigator.storage && navigator.storage.persist) navigator.storage.persisted().then(p => { if (!p) navigator.storage.persist(); }).catch(() => {}); } catch (_) {}
 })();
