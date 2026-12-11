@@ -81,14 +81,40 @@ function level(native) {
   postMessage({ t: "lvl", db: 10 * Math.log10(s / Math.max(1, native.length) + 1e-10) });
 }
 
+// Références gardées en mémoire. Avant : 40 au plus, la plus ancienne partait — y compris celles des versets en train
+// d'être récités (en apprentissage, après quelques versets, le premier verset de l'enchaînement) ; l'écran ne la renvoyait
+// jamais, le suivi au son restait bloqué et le verset était compté « pas entendu ». Maintenant : celles de la séance en
+// cours sont gardées, et une référence qui manque est redemandée à l'écran.
+const REF_MAX = 80, REF_FRAMES = 90000; // ≈ 15 min de récitation de référence en tout
+const refFrames = r => (r && r.F ? r.F.n : 0);
+function neededKeys() {
+  const need = new Set(); if (!S) return need;
+  const add = (a, b) => { for (let k = Math.max(0, a); k <= Math.min(S.keys.length - 1, b); k++) need.add(S.keys[k]); };
+  add(S.i0, S.i0 + 15); add(S.i - 2, S.i + 4);
+  for (const k of [S.i, S.i + 1]) for (const x of S.extra[k] || []) need.add(x);
+  return need;
+}
+function keepRef(key, ref) {
+  refs.delete(key); refs.set(key, ref); // la plus récente à la fin
+  let frames = 0; for (const r of refs.values()) frames += refFrames(r);
+  if (refs.size <= REF_MAX && frames <= REF_FRAMES) return;
+  const need = neededKeys();
+  for (const k of [...refs.keys()]) {
+    if (refs.size <= REF_MAX && frames <= REF_FRAMES) break;
+    if (need.has(k) || k === key) continue;
+    frames -= refFrames(refs.get(k)); refs.delete(k);
+  }
+}
+function useRef(key) { const r = refs.get(key); if (r) { refs.delete(key); refs.set(key, r); } return r; }
+
 self.onmessage = e => {
   const m = e.data;
   switch (m.t) {
     case "prep":
       try {
         const ref = E.prepareRef(m.x16, E.detectMadds(m.words), m.segs, m.words.length, m.words);
-        refs.set(m.key, ref);
-        if (refs.size > 40) refs.delete(refs.keys().next().value);
+        keepRef(m.key, ref);
+        if (S && S.asked) S.asked.delete(m.key);
         postMessage({ t: "prepped", key: m.key, lt: ref.lt });
         if (S && !S.tracker && !S.silence && S.keys[S.i] === m.key) startTracker(true);
       } catch (err) { postMessage({ t: "prepFail", key: m.key }); }
@@ -98,14 +124,14 @@ self.onmessage = e => {
       S = null;
       SC = { rate: m.rate, rs: resampler(m.rate), c16: [], cn: [], start: 0, g: 0, vad: vadNew(m.floor), next: 100 };
       if (m.port) m.port.onmessage = ev => audio(ev.data);
-      if (P) P.postMessage({ t: "begin" });
+      if (P) P.postMessage({ t: "begin", gen: m.gen });
       break;
     case "start": {
       if (m.tune) self.__TUNE = m.tune; // réglages d'essai (tests automatiques)
       const sc = m.fromScan && SC ? SC : null;
       SC = null;
       S = {
-        keys: m.keys, extra: m.extra || [], i: m.i, from: 0, rate: m.rate, rs: sc ? sc.rs : resampler(m.rate),
+        keys: m.keys, extra: m.extra || [], i: m.i, i0: m.i, asked: new Set(), from: 0, rate: m.rate, rs: sc ? sc.rs : resampler(m.rate),
         profile: m.calib ? null : m.profile, bias: m.calib ? null : m.bias, calib: !!m.calib, strict: !!m.strictMadd && !m.calib,
         u16: [], native: [], tracker: null, samplesIn: 0, nearEnd: 0, located: !m.locate,
         lastPos: 0, voicedAt: 0, relockAt: 0,
@@ -114,7 +140,7 @@ self.onmessage = e => {
         asr: !!m.asr && !m.calib, ring: { c: [], start: 0 }, hist: [], wc: m.wc || null, disagree: null, anchorAt: -1e9, dbg: !!m.dbg
       };
       if (m.port) m.port.onmessage = ev => audio(ev.data);
-      if (S.asr && !sc && P) P.postMessage({ t: "begin" });
+      if (S.asr && !sc && P) P.postMessage({ t: "begin", gen: m.gen });
       if (S.silence) { postMessage({ t: "calibSilence", left: 3 }); break; }
       if (sc) {
         // on reprend tout ce qu'il a déjà récité pendant qu'on cherchait le passage, sans rien perdre
@@ -144,12 +170,13 @@ self.onmessage = e => {
 };
 
 function startTracker(keepAudio) {
-  const ref = refs.get(S.keys[S.i]);
+  const key = S.keys[S.i], ref = useRef(key);
   if (S.tracker && S.tracker.levels) S.levels = S.tracker.levels;
   S.tracker = null; S.nearEnd = 0; S.lastPos = 0; S.voicedAt = 0; S.relockAt = 0;
   if (!keepAudio) S.from = 0;
   postMessage({ t: "verse", i: S.i, ready: !!ref });
-  if (!ref) return;
+  // pas de référence pour ce verset : on la redemande (le suivi démarre dès qu'elle arrive, avec le son déjà enregistré)
+  if (!ref) { if (key && !S.asked.has(key)) { S.asked.add(key); postMessage({ t: "need", key }); } return; }
   const i = S.i;
   S.tracker = E.LiveTracker(ref, ev => onEv(i, ev), S.profile, S.bias, S.levels);
   if (S.from > 0) S.tracker.jumpTo(S.from);
