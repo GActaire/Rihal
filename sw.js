@@ -1,9 +1,9 @@
 // Rihal — fonctionne hors ligne une fois ouvert
-const CACHE = "rihal-v29";
+const CACHE = "rihal-v30";
 const IMGS = "rihal-img-v1"; // photos des cartes (Wikimedia), gardées pour marcher hors ligne
 const MODELS = "rihal-models-v1"; // modèle de reconnaissance (géré par reco.js) + moteur onnxruntime
 const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.24.2/";
-const SHELL = ["./", "index.html", "app.js?v=24", "worker.js?v=21", "engine.js?v=21", "search.js?v=20", "reco.js?v=20", "voix.js?v=20", "duree.js?v=20", "analyse.js?v=20", "plan.js?v=20", "data/meta.js?v=20", "ia.js?v=21", "arabe.js?v=22", "data/medine.js?v=20", "data/images.js?v=1", "manifest.json", "favicon.svg", "logo192.png", "logo512.png", "fonts/AmiriQuran.woff", "parler-arabe.html"];
+const SHELL = ["./", "index.html", "app.js?v=25", "worker.js?v=22", "engine.js?v=21", "search.js?v=20", "reco.js?v=21", "voix.js?v=20", "duree.js?v=20", "analyse.js?v=20", "plan.js?v=20", "data/meta.js?v=20", "ia.js?v=21", "arabe.js?v=22", "data/medine.js?v=20", "data/images.js?v=1", "manifest.json", "favicon.svg", "logo192.png", "logo512.png", "fonts/AmiriQuran.woff", "parler-arabe.html"];
 self.addEventListener("install", e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).catch(() => {})); self.skipWaiting(); });
 self.addEventListener("activate", e => {
   // on garde le modèle ; l'ancien modèle (v7, transformers) et les anciennes versions sont supprimés pour libérer de la place
