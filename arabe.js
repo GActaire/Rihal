@@ -13,6 +13,32 @@ const dueDay = n => today0() + n * DAYMS + 4 * 3600e3; // (le jour voulu, dès 4
 const dayKey = () => { const d = new Date(); return d.getFullYear() + "-" + (d.getMonth() + 1) + "-" + d.getDate(); };
 const ar = (tag, cls, txt) => { const e = el(tag, cls, txt); e.dir = "rtl"; e.lang = "ar"; return e; };
 
+/* ---------- genre des mots : masculin / féminin (les adjectifs, eux, s'accordent) ---------- */
+const G_TAG = { m: ["m", "masculin"], f: ["f", "féminin"], mf: ["m/f", "masculin ou féminin"], adj: ["adj", "adjectif"] };
+(() => {
+  const s = document.createElement("style");
+  s.textContent = `.g-tag{position:absolute;top:7px;left:7px;font:700 10.5px/1 var(--f-ui);padding:3px 5px;border-radius:6px}
+.g-m{color:#2563eb;background:#e6eeff}.g-f{color:#c92a63;background:#fbe6ee}.g-mf{color:#7c3aed;background:#efe7fe}.g-adj{color:var(--muted);background:#ececef}
+.gl-m{color:#2563eb}.gl-f{color:#c92a63}.gl-mf{color:#7c3aed}.gl-adj{color:var(--muted)}
+@media (prefers-color-scheme: dark){.g-m{color:#8ab4ff;background:#1f2b45}.g-f{color:#ff8ab4;background:#45202f}.g-mf{color:#c4a5ff;background:#2f2648}.g-adj{background:#2c2c2e}.gl-m{color:#8ab4ff}.gl-f{color:#ff8ab4}.gl-mf{color:#c4a5ff}}
+.g-line{font-size:14px;color:var(--muted);display:flex;flex-wrap:wrap;gap:2px 12px;justify-content:center;align-items:baseline;text-align:center}.g-u{white-space:nowrap}
+.g-line b{font-weight:700}.g-line .g-ar{font-family:var(--f-ar);font-size:19px;color:var(--ink);line-height:1.5}
+.mini.has-g .mini-txt{padding-top:14px}.mini .g-line{display:none;font-size:11.5px}.mini.open .g-line{display:flex}.mini .g-line .g-ar{font-size:15px}`;
+  document.head.appendChild(s);
+})();
+// petite étiquette dans le coin d'un mot
+function genreTag(v) { const g = G_TAG[v.g]; if (!g) return null; const t = el("span", "g-tag g-" + v.g, g[0]); t.title = g[1]; return t; }
+// la ligne complète : « masculin   au féminin : طَبِيبَةٌ », « adjectif   masc. كَبِيرٌ   fém. كَبِيرَةٌ »
+function genreLine(v) {
+  const g = G_TAG[v.g]; if (!g) return null;
+  const d = el("div", "g-line"); d.appendChild(el("b", "gl-" + v.g, g[1]));
+  const unit = (lab, w) => { const u = el("span", "g-u", lab + " "); u.appendChild(ar("span", "g-ar", w)); d.appendChild(u); };
+  if (v.g === "adj") { const [ms, fs] = v.fm || [v.a, v.x]; if (fs) { unit("masc.", ms); unit("fém.", fs); } }
+  else if (v.x) unit(v.g === "f" ? "au masculin :" : "au féminin :", v.x);
+  else if (v.g === "mf") d.appendChild(el("span", "g-u", "(les deux se disent)"));
+  return d;
+}
+
 /* ---------- contenu des leçons ---------- */
 const iaGet = () => { try { return JSON.parse(localStorage.getItem(IA_LS)) || {}; } catch (_) { return {}; } };
 const iaSet = o => { try { localStorage.setItem(IA_LS, JSON.stringify(o)); } catch (_) {} };
@@ -426,12 +452,13 @@ function lessonPage(v, t, n) {
     if (hasImg(c.v)) b.appendChild(imgEl(c.v, "sm")); else b.appendChild(el("span", "mini-txt", c.v.f));
     const w = ar("span", "mini-ar", c.v.a); b.appendChild(w);
     const fr = el("span", "mini-fr", c.v.f); b.appendChild(fr);
+    const gt = genreTag(c.v), gl = genreLine(c.v); if (gt) { b.classList.add("has-g"); b.appendChild(gt); } if (gl) b.appendChild(gl);
     const ch = el("span", "mini-chg", "Changer l'image"); ch.onclick = e => { e.stopPropagation(); pickImage(c.v, renderArabe); }; b.appendChild(ch);
     b.onclick = () => { b.classList.toggle("open"); speakAr(c.v.a); };
     grid.appendChild(b);
   });
   v.appendChild(grid);
-  v.appendChild(el("p", "group-f", "Touche un mot pour l'entendre, voir sa traduction et changer son image."));
+  v.appendChild(el("p", "group-f", "Touche un mot pour l'entendre, voir sa traduction et changer son image." + (pool.some(c => c.v.g) ? " Dans le coin : m = masculin, f = féminin, adj = adjectif (il prend le genre du nom qu'il décrit)." : "")));
   // le prof IA, sur cette leçon
   v.appendChild(el("div", "group-h", "Avec le prof IA, sur cette leçon"));
   const ga = el("div", "group");
@@ -456,7 +483,7 @@ function lessonPage(v, t, n) {
 const IA_SCHEMA = { type: "OBJECT", properties: {
   titre: { type: "STRING" }, motcle: { type: "STRING" },
   fiche: { type: "ARRAY", items: { type: "OBJECT", properties: { h: { type: "STRING" }, p: { type: "STRING" }, ex: { type: "ARRAY", items: { type: "OBJECT", properties: { ar: { type: "STRING" }, fr: { type: "STRING" } }, required: ["ar", "fr"] } } }, required: ["h", "p", "ex"] } },
-  mots: { type: "ARRAY", items: { type: "OBJECT", properties: { a: { type: "STRING" }, f: { type: "STRING" }, i: { type: "STRING" }, w: { type: "STRING" }, c: { type: "STRING" }, t: { type: "STRING" }, p: { type: "STRING" } }, required: ["a", "f", "i"] } }
+  mots: { type: "ARRAY", items: { type: "OBJECT", properties: { a: { type: "STRING" }, f: { type: "STRING" }, i: { type: "STRING" }, w: { type: "STRING" }, c: { type: "STRING" }, t: { type: "STRING" }, p: { type: "STRING" }, g: { type: "STRING" }, x: { type: "STRING" } }, required: ["a", "f", "i"] } }
 }, required: ["titre", "fiche", "mots"] };
 function iaLesson(v, t, n) {
   const box = el("div", "group"), c = el("div", "cell-box");
@@ -472,10 +499,10 @@ function iaLesson(v, t, n) {
 Prépare, pour la leçon ${n} du tome ${t} (selon le programme habituel de cette leçon dans le livre) :
 1) "titre" : le thème de la leçon en français, très court (ex. « Le verbe au présent »), et "motcle" : 1 à 3 mots arabes vocalisés qui la résument.
 2) "fiche" : 3 à 6 points de grammaire ou d'usage, chacun avec "h" (titre court en français, peut contenir de l'arabe vocalisé), "p" (explication simple en 1 ou 2 phrases, tutoiement) et "ex" (1 à 3 exemples À TOI, courts, entièrement vocalisés, avec leur traduction). Ne recopie pas le livre.
-3) "mots" : les 10 à 30 mots nouveaux importants de cette leçon, chacun avec "a" (arabe entièrement vocalisé, au singulier indéfini pour un nom), "f" (sens en français, court), "p" (pluriel vocalisé si c'est un nom, sinon ""), "i" (UN à TROIS émojis qui représentent clairement la chose, sans ambiguïté — chaîne vide si le mot est abstrait ou ne se dessine pas : verbes abstraits, particules, notions ; ne représente JAMAIS Allah, un prophète, un ange ni un être humain sacré), "w" (si c'est une chose qu'on photographie — objet, animal, aliment, lieu, partie du corps : le titre EXACT de l'article Wikipédia en anglais dont la photo principale la montre, ex. "Dromedary", "Key (lock)", "Marketplace" ; sinon "" : idée, verbe, adjectif, personne, pays, nombre, couleur), "c" (si "i" est vide : une petite phrase arabe vocalisée où le mot est remplacé par « … », sinon ""), "t" (traduction française de cette phrase complète, ou "").`;
+3) "mots" : les 10 à 30 mots nouveaux importants de cette leçon, chacun avec "a" (arabe entièrement vocalisé, au singulier indéfini pour un nom), "f" (sens en français, court), "p" (pluriel vocalisé si c'est un nom, sinon ""), "g" ("m" pour un nom masculin, "f" pour un nom féminin, "adj" pour un adjectif, sinon "" : verbe, particule, pays, ville, pluriel), "x" (pour un adjectif : sa forme au féminin ; pour un nom de personne : le mot de l'autre genre, ex. طَبِيبٌ → طَبِيبَةٌ ; sinon ""), "i" (UN à TROIS émojis qui représentent clairement la chose, sans ambiguïté — chaîne vide si le mot est abstrait ou ne se dessine pas : verbes abstraits, particules, notions ; ne représente JAMAIS Allah, un prophète, un ange ni un être humain sacré), "w" (si c'est une chose qu'on photographie — objet, animal, aliment, lieu, partie du corps : le titre EXACT de l'article Wikipédia en anglais dont la photo principale la montre, ex. "Dromedary", "Key (lock)", "Marketplace" ; sinon "" : idée, verbe, adjectif, personne, pays, nombre, couleur), "c" (si "i" est vide : une petite phrase arabe vocalisée où le mot est remplacé par « … », sinon ""), "t" (traduction française de cette phrase complète, ou "").`;
     try {
       const r = await IA.json(prompt, IA_SCHEMA, { temp: 0.3, timeout: 90000 });
-      const L = { t: String(r.titre || `Leçon ${n}`).slice(0, 80), k: r.motcle || "", f: (r.fiche || []).map(b => [b.h, b.p, (b.ex || []).map(e => [e.ar, e.fr])]), v: (r.mots || []).filter(x => x && x.a && x.f).map(x => ({ a: x.a, f: x.f, ...(x.i ? { i: x.i } : {}), ...(x.w && x.i ? { w: String(x.w).slice(0, 80) } : {}), ...(x.c && x.c.includes("…") ? { c: x.c, t: x.t || "" } : {}), ...(x.p ? { p: x.p } : {}) })), at: Date.now(), wDone: 1 };
+      const L = { t: String(r.titre || `Leçon ${n}`).slice(0, 80), k: r.motcle || "", f: (r.fiche || []).map(b => [b.h, b.p, (b.ex || []).map(e => [e.ar, e.fr])]), v: (r.mots || []).filter(x => x && x.a && x.f).map(x => ({ a: x.a, f: x.f, ...(x.i ? { i: x.i } : {}), ...(x.w && x.i ? { w: String(x.w).slice(0, 80) } : {}), ...(x.c && x.c.includes("…") ? { c: x.c, t: x.t || "" } : {}), ...(x.p ? { p: x.p } : {}), ...(["m", "f", "adj"].includes(x.g) ? { g: x.g, ...(x.x ? { x: x.x } : {}) } : {}) })), at: Date.now(), wDone: 1 };
       if (!L.f.length || !L.v.length) throw new Error("réponse incomplète");
       const g = iaGet(); g[t + ":" + n] = L; iaSet(g); renderArabe();
     } catch (e) { btn.disabled = false; msg.textContent = "Ça n'a pas marché : " + (e.message || e) + ". Réessaie."; }
@@ -614,6 +641,7 @@ function fcBack(first) {
   const w = ar("button", "fc-word", v.a); w.onclick = () => speakAr(v.a); back.appendChild(w);
   if (v.p) back.appendChild(ar("div", "fc-pl", "ج " + v.p));
   back.appendChild(el("div", "fc-fr", v.f));
+  const gl = genreLine(v); if (gl) back.appendChild(gl);
   if (v.c) { back.appendChild(ar("div", "fc-ctx", filled(v))); if (v.t) back.appendChild(el("div", "fc-tr", v.t)); }
   const src = el("div", "fc-src", `Tome ${c.t} · leçon ${c.n}`); back.appendChild(src);
   card.appendChild(back);
