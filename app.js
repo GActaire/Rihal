@@ -37,7 +37,10 @@ const saveSettings = p => store.set("settings", { ...settings(), ...p });
 let chapters = [], S = null, cur = 0, ctx = null, playing = null, calibMode = false;
 let wordEls = [], veEls = [], results = [], usrBufs = [];
 let rec = null, listen = null, pendingStart = false;
-const worker = new Worker("worker.js?v=21");
+// numéro de la récitation en cours (ou de la dernière) : l'analyse de la reconnaissance arrive souvent juste après la
+// fermeture du micro, elle doit compter pour cette récitation-là, et pas pour la suivante
+let recGen = 0;
+const worker = new Worker("worker.js?v=22");
 
 /* ---------- petite base locale (IndexedDB) ---------- */
 let dbp = null;
@@ -266,7 +269,7 @@ function prepVerse(vi, rec) {
     return { buf, wt: wordTimes(V, rec) };
   })().catch(() => null);
   prep.set(key, p);
-  p.then(v => { if (!v) prep.delete(key); });
+  p.then(v => { p.settled = true; if (!v && prep.get(key) === p) prep.delete(key); });
   return p;
 }
 // verset courant + suivants, pour le récitateur principal (et les autres si bilan croisé)
@@ -655,7 +658,9 @@ function startSession(cap, o) {
   const others = st.multi && !calibMode ? RECITERS.filter(r => r.id !== st.rec && r.id !== 12).map(r => r.id) : [];
   const lim = H ? H.to + 1 : S.v.length;
   const msg = { t: "start", wc: S.v.slice(0, lim).map(V => V.w.length), keys: S.v.slice(0, lim).map((_, i) => keyOf(i, st.rec)), extra: S.v.slice(0, lim).map((_, i) => others.map(r => keyOf(i, r))), i: o.i, rate: cap.rate, profile: voice && voice.profile, bias: voice && voice.bias, calib: calibMode, strictMadd: !!(H && H.mode === "verset"), locate: !calibMode && !o.fromScan && !asrReady(), asr: asrReady() && !calibMode, dbg: !!window.__RIHAL_ORT_URL, tune: window.__RIHAL_TUNE || null };
-  if (o.fromScan) msg.fromScan = o.fromScan;
+  if (o.fromScan) msg.fromScan = o.fromScan; // (suite de l'écoute : même récitation pour la reconnaissance)
+  else recGen++;
+  msg.gen = recGen;
   if (msg.asr) recoHint(S.id, o.i);
   sendToWorker(cap, msg);
   micOn();
@@ -667,7 +672,8 @@ function beginScan(cap, inSurah) {
   rec = cap; Object.assign(rec, { scanning: true, inSurah, vi: cur });
   recoHint(inSurah && S ? S.id : 0, cur);
   const voice = store.get("voice", null);
-  sendToWorker(cap, { t: "scan", rate: cap.rate, floor: voice && voice.profile ? voice.profile.floor : null });
+  recGen++;
+  sendToWorker(cap, { t: "scan", rate: cap.rate, floor: voice && voice.profile ? voice.profile.floor : null, gen: recGen });
   micOn();
   scanSay(inSurah ? "Récite : je reconnais où tu en es…" : "Je t'écoute… récite quelques mots.");
 }
@@ -895,6 +901,15 @@ worker.onmessage = e => {
       if (!calibMode && !H && results.every(Boolean)) { const d = store.get("done", {}); d[S.id] = 1; store.set("done", d); }
       break;
     }
+    // le worker n'a pas (ou plus) la récitation de référence d'un verset à suivre : on la lui renvoie
+    // (sans elle, le suivi au son restait bloqué et le verset était « pas entendu » alors qu'il avait été récité)
+    case "need": {
+      const p = prep.get(m.key); if (p && !p.settled) break; // déjà en route
+      const [r, k] = m.key.split("|"), vi = S.v.findIndex(V => V.k === k);
+      if (vi >= 0) { prep.delete(m.key); prepVerse(vi, +r); }
+      break;
+    }
+    case "prepFail": prep.delete(m.key); break; // préparation ratée : elle sera refaite au prochain besoin
     case "calib": {
       if (m.ok) {
         store.set("voice", { profile: m.profile, bias: m.bias });
@@ -1925,6 +1940,7 @@ function resetRange() {
   if (!H) return;
   for (let vi = Math.min(H.link, H.from); vi <= H.to; vi++) {
     results[vi] = null; usrBufs[vi] = null; delete live[vi];
+    delete asrDiag[vi]; // (l'avis de la reconnaissance sur une récitation d'avant ne doit pas juger la nouvelle)
     (wordEls[vi] || []).forEach(w => { w.classList.remove("k-court", "k-long", "k-diff", "peek", "live"); const s = w.querySelector("sup"); if (s) s.remove(); });
     if (veEls[vi]) veEls[vi].classList.remove("st-ok", "st-warn");
   }
@@ -2282,6 +2298,8 @@ function lvPhaseMsg() {
     : `Verset ${S.v[H.from].n} appris ✓`;
 }
 function lvPause() { if (!H) return; H.auto = false; stopAll(); learnBar(); setStatus("En pause. « Enchaîner » pour reprendre."); }
+// micro touché pendant l'apprentissage : une seule récitation, jugée comme avec « Enchaîner » (la boucle ne repart pas)
+function lvManual() { if (!H || H.mode !== "verset" || rec) return; H.auto = false; learnBar(); lvRep(); }
 // une récitation (le micro s'ouvre, Rihal suit le verset et s'arrête à la fin) ; résout { counted } ou null
 function lvRep() {
   return new Promise(async res => {
@@ -2323,14 +2341,16 @@ async function lvLoop() {
   }
   if (H === my) { H.auto = false; learnBar(); }
 }
-// fin d'une récitation : on attend le jugement de la reconnaissance sur ces versets (5 s au plus), puis on compte
+// fin d'une récitation : on attend le jugement de la reconnaissance sur ces versets, puis on compte
 function lvFinished() {
-  const my = H, t0 = H.repT0 || 0;
+  const my = H, t0 = H.repT0 || 0, g = recGen;
   const vs = []; for (let vi = Math.min(H.link, H.from); vi <= H.chainTo; vi++) vs.push(vi);
   let n = 0;
   const wait = () => {
     if (H !== my) return;
-    const pending = asrReady() && vs.some(vi => !(asrDiag[vi] && asrDiag[vi].t > t0));
+    // la reconnaissance a fini d'écouter cette récitation : tout ce qu'elle avait à en dire est arrivé, inutile d'attendre
+    const over = AS.ended === g;
+    const pending = asrReady() && !over && vs.some(vi => !(asrDiag[vi] && asrDiag[vi].t > t0));
     if (pending && n++ < 60) { setTimeout(wait, 200); return; } // (jusqu'à 12 s : sans son avis, le suivi au son seul se trompe plus souvent)
     lvEvaluate();
   };
@@ -2361,6 +2381,15 @@ function lvMemoSure(it) {
 const lvMemoBad = vi => { const r = results[vi]; return !!r && r.items.some(lvMemoSure); };
 const lvMemoUnsure = vi => { const r = results[vi]; return r ? r.items.filter(it => isMemo(it) && !isCont(it) && !lvMemoSure(it)).length : 0; };
 const lvMaddBad = r => r ? r.items.filter(it => !it.asr && (it.kind === "court" || it.kind === "long") && !isCont(it)).length : 0;
+// verset pas entendu en entier : dire jusqu'où la reconnaissance l'a suivi, pour savoir ce qui a manqué
+function lvMissTxt(vi) {
+  const d = asrDiag[vi], n = S.v[vi].w.length;
+  if (!d || !d.span || d.t < (H.repT0 || 0)) return "je n'ai pas réussi à suivre ce verset. Récite-le en entier, un peu plus près de la tablette.";
+  const [lo, hi] = d.span;
+  if (hi < n - 1) return `je t'ai suivi jusqu'à « ${wordText(vi, hi)} », pas jusqu'à la fin du verset.`;
+  if (lo > 0) return `je n'ai pas entendu le début du verset (« ${wordText(vi, 0)} »).`;
+  return "je n'ai pas entendu le verset en entier.";
+}
 function lvEvaluate() {
   const o = lvGet(), memoIn = lvMemoBad;
   const peek = H.step === 2 && (H.hints.size > 0 || H.peeked);
@@ -2381,7 +2410,7 @@ function lvEvaluate() {
       const first = bad.length ? bad[0] : miss.length ? miss[0] : a;
       H.again = true; H.againAt = [first, first]; lvSave();
     }
-    if (free || !counted) setStatus(miss.length ? `Passage incomplet : verset${miss.length > 1 ? "s" : ""} ${miss.map(vi => S.v[vi].n).join(", ")} pas entendu${miss.length > 1 ? "s" : ""}.` : bad.length ? `Oubli ou mélange au verset ${bad.map(vi => S.v[vi].n).join(", ")} : regarde ci-dessous, on le réécoute.` : peek ? "Pas compté : tu as regardé un mot caché." : `Versets ${S.v[a].n} à ${S.v[z].n} récités sans oubli ✓`, counted ? "ok" : "court");
+    if (free || !counted) setStatus(miss.length === 1 ? `Passage incomplet, verset ${S.v[miss[0]].n} : ${lvMissTxt(miss[0])}` : miss.length ? `Passage incomplet : versets ${miss.map(vi => S.v[vi].n).join(", ")} pas entendus.` : bad.length ? `Oubli ou mélange au verset ${bad.map(vi => S.v[vi].n).join(", ")} : regarde ci-dessous, on le réécoute.` : peek ? "Pas compté : tu as regardé un mot caché." : `Versets ${S.v[a].n} à ${S.v[z].n} récités sans oubli ✓`, counted ? "ok" : "court");
     finish(counted, madd > 0);
     return;
   }
@@ -2403,7 +2432,7 @@ function lvEvaluate() {
     if (done && memo) { lvFail(S.id, S.v[vi].n); if (!peek) H.undo = { verses: [S.v[vi].n], mem: H.phase === 2 && H.plan.mem < H.plan.mem0 + 3 }; if (H.phase === 2) H.plan.mem = Math.min(H.plan.mem + 1, H.plan.mem0 + 3); }
     if (H.phase === 2 || memo) H.again = true; // raté : on réécoute avant de réessayer
     lvSave();
-    setStatus(!done ? "Pas compté : je n'ai pas entendu le verset en entier." : memo ? `Pas compté : un mot oublié, changé ou mélangé${H.phase === 2 ? " (une réussie de plus à faire)" : ""}. Regarde ci-dessous, on réécoute.` : peek ? "Pas compté : tu as regardé un mot caché. Recommence de mémoire." : `Pas compté (exigeant) : ${other} correction${other > 1 ? "s" : ""} de tajwid ou de prononciation, ci-dessous.`, "court");
+    setStatus(!done ? `Pas compté : ${lvMissTxt(vi)}` : memo ? `Pas compté : un mot oublié, changé ou mélangé${H.phase === 2 ? " (une réussie de plus à faire)" : ""}. Regarde ci-dessous, on réécoute.` : peek ? "Pas compté : tu as regardé un mot caché. Recommence de mémoire." : `Pas compté (exigeant) : ${other} correction${other > 1 ? "s" : ""} de tajwid ou de prononciation, ci-dessous.`, "court");
   }
   finish(counted, madd > 0 || other > 0);
 }
@@ -2844,7 +2873,7 @@ const asrReady = () => AS.state === "ready";
 const awCache = new Map(); // "sourate:verset" -> mots du verset tels que le modèle les connaît
 function asrInit() {
   if (AS.w) return;
-  try { AS.w = new Worker("reco.js?v=20", { type: "module" }); }
+  try { AS.w = new Worker("reco.js?v=21", { type: "module" }); }
   catch (e) { AS.state = "error"; AS.err = "ce navigateur ne permet pas la reconnaissance vocale"; asrUi(); return; }
   AS.state = "loading"; AS.loaded = 0; AS.total = 0; AS.step = ""; asrUi();
   // le son part directement du fil d'analyse vers la reconnaissance, sans passer par l'écran
@@ -2865,6 +2894,7 @@ function onReco(m) {
   if (m.t === "perf") { AS.speed = m.x; asrUi(); return; }
   if (m.t === "slow") { if (rec) setStatus("Ta tablette a du mal à suivre la reconnaissance : je me recale sur le son récent.", "court"); return; }
   if (m.t === "fail") { if (rec && rec.scanning) scanFail("La reconnaissance vocale s'est arrêtée (" + m.msg + ")."); return; }
+  if (m.t === "ended") { AS.ended = m.gen; return; } // elle a fini d'écouter une récitation (toutes ses analyses sont arrivées)
   if (m.aw && m.aw.length) awCache.set(m.s + ":" + m.a, m.aw);
   if (m.t === "diag") { onDiag(m); return; }
   if (m.t === "slip") { onSlip(m); return; }
@@ -3035,6 +3065,9 @@ function stubResult(vi, heard) {
 function onDiag(m) {
   if (!S) return;
   const vi = viOf(m.s, m.a); if (vi < 0) return;
+  // l'analyse vient-elle de la dernière récitation ? (celle du dernier verset arrive juste après la fermeture du micro)
+  const fresh = m.gen == null ? !!rec : m.gen === recGen;
+  if (H && !fresh) return; // apprentissage : chaque récitation est jugée à neuf, une analyse d'avant arrivée en retard ne compte pas
   // les mots du modèle et ceux affichés (quran.com) peuvent être découpés un peu différemment : on les relie
   const mp = m.aw && m.aw.length && window.RihalSearch ? RihalSearch.mapWord(m.aw, S.v[vi].w.map(x => x[0]), "all") : null;
   const W = w => mp ? (mp[Math.min(w, mp.length - 1)] ?? w) : w;
@@ -3049,13 +3082,17 @@ function onDiag(m) {
     if (prev.dur) dur = (dur || []).concat(prev.dur.filter(out));
   }
   words.sort((p, q) => p.w - q.w);
-  asrDiag[vi] = { words, dur, ref: !!m.ref || !!(prev && prev.ref), tempo: m.tempo || (prev && prev.tempo) || null, t: Date.now() };
+  // les mots du verset que la reconnaissance a entendus dans cette récitation (réunis s'il a repris au milieu du verset)
+  let span = m.range ? [W(m.range[0]), W(m.range[1])] : null;
+  if (span && prev && prev.span && m.gen != null && prev.gen === m.gen && span[0] <= prev.span[1] + 1 && prev.span[0] <= span[1] + 1) span = [Math.min(span[0], prev.span[0]), Math.max(span[1], prev.span[1])];
+  asrDiag[vi] = { words, dur, ref: !!m.ref || !!(prev && prev.ref), tempo: m.tempo || (prev && prev.tempo) || null, t: Date.now(), gen: m.gen, span };
   keepVoice(vi, m.audio, W);
   // une erreur de mémoire sur un verset que le suivi au son n'a pas corrigé : on lui fait une fiche pour la montrer
   // (la reconnaissance mène le suivi : ce qu'elle a repéré sur un verset s'affiche même sans le suivi au son ; si elle a
-  // entendu presque tout le verset, il compte comme récité)
-  const heard = m.range ? (W(m.range[1]) - W(m.range[0]) + 1) / Math.max(1, S.v[vi].w.length) >= 0.8 : false;
-  if ((!results[vi] || results[vi].stub) && (words.length || (dur && dur.some(x => x.verdict !== "ok" && x.sure)) || (heard && rec)) && !calibMode && !(H && !inRange(vi))) { stubResult(vi, heard && !!rec); updateProg(); }
+  // entendu presque tout le verset, il compte comme récité — même si son avis arrive une fois le micro fermé, ce qui est
+  // toujours le cas pour le dernier verset d'une récitation : avant, il était alors compté « pas entendu »)
+  const heard = !!span && (span[1] - span[0] + 1) / Math.max(1, S.v[vi].w.length) >= 0.8;
+  if ((!results[vi] || results[vi].stub) && (words.length || (dur && dur.some(x => x.verdict !== "ok" && x.sure)) || heard) && !calibMode && !(H && !inRange(vi))) { stubResult(vi, heard); updateProg(); }
   if (results[vi]) { mergeAsr(vi); markVerse(vi); noteVerse(vi); }
 }
 // glissement : il récitait un verset et a continué avec la suite d'un verset qui lui ressemble

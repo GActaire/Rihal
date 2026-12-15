@@ -120,7 +120,12 @@ async function boot(src) {
 const toG = f => base + f * FRAME + LAT;
 const ayahWords = (s, a) => { try { return raw.surahs[s - 1].ayahs[a - 1].w.map(x => x[2]); } catch (_) { return []; } };
 
-function begin() {
+// numéro de la récitation en cours (donné par l'écran) : chaque analyse le porte, l'écran sait ainsi à quelle récitation
+// elle appartient, même quand elle arrive une fois le micro fermé
+let GEN = null;
+const DIAGS = new Set(); // analyses de versets en cours de calcul
+function begin(gen) {
+  GEN = gen == null ? null : gen;
   if (!sess) return;
   sess.reset();
   if (hint) sess.engine.setHint(hint);
@@ -131,8 +136,8 @@ function begin() {
 
 function onPort(e) {
   const m = e.data;
-  if (m.t === "begin") { begin(); return; }
-  if (m.t === "end") { if (!on) return; ending = true; pump(); return; }
+  if (m.t === "begin") { begin(m.gen); return; }
+  if (m.t === "end") { if (!on) { post({ t: "ended", gen: GEN }); return; } ending = true; pump(); return; }
   if (!on || !sess || !m.x) return;
   let x = m.x;
   const expect = fed + qn;
@@ -173,7 +178,11 @@ async function pump() {
     }
   } catch (err) { post({ t: "fail", msg: String(err && err.message || err) }); on = false; }
   busy = false;
-  if (ending && (!on || qn === 0)) { ending = false; on = false; q = []; qn = 0; endTrack(); }
+  if (ending && (!on || qn === 0)) {
+    ending = false; on = false; q = []; qn = 0; endTrack();
+    // fin de la récitation : quand les dernières analyses sont parties, on le dit (l'écran n'a plus à attendre)
+    const g = GEN; Promise.allSettled([...DIAGS]).then(() => post({ t: "ended", gen: g }));
+  }
   refTick(); // calculs du récitateur de référence en attente : entre deux morceaux de ta voix
 }
 
@@ -354,7 +363,8 @@ function closeVerse(V, next, atEnd) {
   if (V.wMax - V.w0 < 1 && V.gl - V.ga < 1.5 * 16000 && nw > 3 && !(V.extra && V.extra.length)) return;
   const needEnd = !!next && next.w <= 1;
   const needStart = !!(V.prev && V.prev.done && V.prev.s === V.s && V.prev.a === V.a - 1);
-  diagVerse(V, { needStart, needEnd, nextG: needEnd ? next.g : null, next: needEnd ? next : null, atEnd: !!atEnd && V.wMax < nw - 1 });
+  const p = diagVerse(V, { needStart, needEnd, nextG: needEnd ? next.g : null, next: needEnd ? next : null, atEnd: !!atEnd && V.wMax < nw - 1 });
+  DIAGS.add(p); p.finally(() => DIAGS.delete(p));
 }
 // frontière entre deux versets enchaînés, trouvée en analysant le premier : le suivant commence là
 const CUT = new Map();
@@ -688,7 +698,7 @@ async function diagVerse(V, ctx = {}) {
     // mots jugés par cette tentative (l'écran garde ce qui avait été vu ailleurs dans le verset)
     const range = [ctx.needStart ? 0 : Math.max(0, V.w0), ctx.needEnd ? nw - 1 : Math.min(nw - 1, V.wMax)];
     const clip = audClip(gs[0] - 4800, gs[T - 1] + 4800);
-    const A = { s: V.s, a: V.a, lp, T, en, gs, clip, range, needStart: ctx.needStart, needEnd: ctx.needEnd, extra: V.extra || [], rate: RATE };
+    const A = { s: V.s, a: V.a, lp, T, en, gs, clip, range, needStart: ctx.needStart, needEnd: ctx.needEnd, extra: V.extra || [], rate: RATE, gen: GEN };
     // le récitateur de référence n'est pas encore prêt pour ce verset : on analysera à nouveau dès qu'il l'est
     if (REF.rec != null && !refOf(V.s, V.a)) {
       REF.att.set(V.s + ":" + V.a, { ...A, rate: cloneRate(RATE) });
@@ -712,5 +722,5 @@ async function diagRun(A) {
     const ws = r.wf.map(f => { if (!f) return null; const a = Math.max(0, Math.round(gs[Math.max(0, f[0] - 6)] - c0)), b = Math.min(n, Math.round(gs[Math.min(T - 1, f[1] + 4)] + FRAME - c0)); return b - a >= 1600 ? [a, b] : null; });
     const pcm = A.clip.pcm.slice(); audio = { pcm, sr: 16000, ws }; tr = [pcm.buffer];
   }
-  post({ t: "diag", s: A.s, a: A.a, words: r.words, dur: r.dur, aw: r.aw, pz: r.pz, range: A.range, ref: r.ref, tempo: r.tempo, audio }, tr);
+  post({ t: "diag", s: A.s, a: A.a, words: r.words, dur: r.dur, aw: r.aw, pz: r.pz, range: A.range, ref: r.ref, tempo: r.tempo, audio, gen: A.gen }, tr);
 }
