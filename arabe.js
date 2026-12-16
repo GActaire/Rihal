@@ -61,7 +61,7 @@ function poolUpTo(o) {
 const poolOf = (t, n) => { const L = lesson(t, n); return L ? L.v.map(v => ({ id: cardId(t, n, v), t, n, v })) : []; };
 
 /* ---------- répétition espacée (comme Anki : à revoir / difficile / correct / facile) ---------- */
-const fcGet = () => { try { const o = JSON.parse(localStorage.getItem(FC_LS)) || {}; o.c = o.c || {}; o.opt = { nd: 10, rev: false, voice: true, photo: true, ...(o.opt || {}) }; o.day = o.day || { d: "", n: 0 }; return o; } catch (_) { return { c: {}, opt: { nd: 10, rev: false, voice: true, photo: true }, day: { d: "", n: 0 } }; } };
+const fcGet = () => { try { const o = JSON.parse(localStorage.getItem(FC_LS)) || {}; o.c = o.c || {}; o.opt = { nd: 10, rev: false, voice: true, photo: true, gloss: true, ...(o.opt || {}) }; o.day = o.day || { d: "", n: 0 }; return o; } catch (_) { return { c: {}, opt: { nd: 10, rev: false, voice: true, photo: true, gloss: true }, day: { d: "", n: 0 } }; } };
 const fcSet = o => { PHOTOS = null; try { localStorage.setItem(FC_LS, JSON.stringify(o)); } catch (_) {} };
 const STEPS = [1, 10]; // minutes, pour une carte nouvelle
 function grade(st, g, now = Date.now()) {
@@ -531,7 +531,7 @@ ${ws.map((x, i) => `${i + 1}. ${x.a} = ${x.f}`).join("\n")}`;
 function cardsView(v, o) {
   v.appendChild(whereBox(o, renderArabe));
   const fc = fcGet(), pool = poolUpTo(o), k = counts(pool, fc);
-  v.appendChild(el("p", "fc-how", "Tu vois l'image : dis le mot arabe à voix haute, puis retourne la carte. Pour les mots qu'on ne peut pas dessiner, une petite phrase à compléter. Chaque jour, la révision du jour (en haut) te redonne toutes les cartes à revoir."));
+  v.appendChild(el("p", "fc-how", "Tu vois l'image et le mot en français : dis le mot arabe à voix haute, puis retourne la carte. Pour les mots qu'on ne peut pas dessiner, une petite phrase à compléter. Chaque jour, la révision du jour (en haut) te redonne toutes les cartes à revoir."));
   const L = Math.max(1, Math.min(NT[o.tome], o.lessons[o.tome] || 1));
   v.appendChild(el("p", "group-f", `${k.total} mots en jeu : ${o.tome > 1 ? `les tomes 1${o.tome > 2 ? " et 2" : ""} et ` : ""}les leçons 1 à ${L} du tome ${o.tome}.${k.fresh ? ` Encore ${k.fresh} jamais vus.` : ""}${k.learned ? ` ${k.learned} bien sus (revus à plus de 3 semaines).` : ""}`));
   v.appendChild(el("div", "group-h", "Réglages des cartes"));
@@ -541,6 +541,7 @@ function cardsView(v, o) {
   mi.onclick = () => { const f = fcGet(); f.opt.nd = Math.max(0, f.opt.nd - 5); fcSet(f); renderArabe(); }; pl.onclick = () => { const f = fcGet(); f.opt.nd = Math.min(60, f.opt.nd + 5); fcSet(f); renderArabe(); };
   st.append(mi, ou, pl); nd.appendChild(st); g.appendChild(nd);
   const sw = (lab, sub, key) => { const c = el("label", "cell plain"); const m = el("span", "c-main"); m.appendChild(el("b", null, lab)); m.appendChild(el("span", null, sub)); c.appendChild(m); const s = el("span", "switch"); const i = el("input"); i.type = "checkbox"; i.checked = !!fc.opt[key]; i.onchange = () => { const f = fcGet(); f.opt[key] = i.checked; fcSet(f); renderArabe(); }; s.appendChild(i); s.appendChild(el("i")); c.appendChild(s); g.appendChild(c); };
+  sw("Le mot en français sous l'image", "Une image peut faire penser à un autre mot (un éléphant pour « grand »…). Le mot français lève le doute ; sinon, un bouton « Indice » le montre.", "gloss");
   sw("Aussi dans l'autre sens", "Mot arabe → image et sens : pour bien les reconnaître en lisant.", "rev");
   sw("Lire le mot à voix haute", "Avec la voix arabe de ta tablette, quand la carte se retourne.", "voice");
   sw("Vraies photos", "Pour les objets, animaux, lieux… : la photo de Wikipédia au lieu de l'émoji (libre de droits, gardée sur l'appareil). Chaque carte peut changer d'image.", "photo");
@@ -611,6 +612,10 @@ function fcNext() {
   } else if (hasImg(v)) {
     front.appendChild(imgEl(v));
     if (v.c) front.appendChild(ar("div", "fc-ctx", v.c));
+    // une image peut faire penser à un autre mot (un éléphant pour « grand », du miel pour « sucré ») :
+    // le mot français lève le doute ; sans lui, un bouton « Indice » le montre
+    if (fcGet().opt.gloss !== false) front.appendChild(el("div", "fc-gloss", v.f));
+    else { const h = el("button", "fc-indice", "Indice"); h.onclick = e => { e.stopPropagation(); h.replaceWith(el("div", "fc-gloss", v.f)); }; front.appendChild(h); }
     front.appendChild(el("div", "fc-hint", "Dis le mot en arabe"));
   } else {
     if (v.c) { front.appendChild(ar("div", "fc-ctx big", v.c)); if (v.t) front.appendChild(el("div", "fc-tr", v.t)); front.appendChild(el("div", "fc-hint", "Quel mot manque ?")); }
