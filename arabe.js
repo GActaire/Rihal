@@ -184,6 +184,38 @@ function emojiOk(str) {
   } catch (_) {}
   emo.set(str, ok); return ok;
 }
+/* Tes propres photos (appareil photo ou galerie) : réduites, puis gardées sur la tablette (IndexedDB, pas
+   localStorage : plus de place). Le choix de la carte note juste { own: 1 }. */
+const OWN = new Map(); let ownReady = null;
+const ownDb = () => new Promise((res, rej) => { const r = indexedDB.open("rihal_photos", 1); r.onupgradeneeded = () => r.result.createObjectStore("p"); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+function ownLoad() {
+  if (ownReady) return ownReady;
+  ownReady = ownDb().then(db => new Promise(res => {
+    const rq = db.transaction("p").objectStore("p").openCursor();
+    rq.onsuccess = () => { const c = rq.result; if (c) { if (!OWN.has(c.key)) OWN.set(c.key, URL.createObjectURL(c.value)); c.continue(); } else res(); };
+    rq.onerror = () => res();
+  })).catch(() => {});
+  return ownReady;
+}
+const ownPut = (key, blob) => ownDb().then(db => new Promise((res, rej) => {
+  const tx = db.transaction("p", "readwrite"); tx.objectStore("p").put(blob, key);
+  tx.oncomplete = () => { const old = OWN.get(key); if (old) URL.revokeObjectURL(old); OWN.set(key, URL.createObjectURL(blob)); res(); };
+  tx.onerror = () => rej(tx.error);
+}));
+const ownDel = key => ownDb().then(db => { db.transaction("p", "readwrite").objectStore("p").delete(key); const u = OWN.get(key); if (u) URL.revokeObjectURL(u); OWN.delete(key); }).catch(() => {});
+// la photo réduite à 640 px de côté (JPEG) : nette sur la carte, et légère
+async function ownShrink(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const im = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+    const k = Math.min(1, 640 / Math.max(im.naturalWidth, im.naturalHeight));
+    const cv = document.createElement("canvas"); cv.width = Math.max(1, Math.round(im.naturalWidth * k)); cv.height = Math.max(1, Math.round(im.naturalHeight * k));
+    const g = cv.getContext("2d"); g.imageSmoothingQuality = "high"; g.drawImage(im, 0, 0, cv.width, cv.height);
+    const b = await new Promise(res => cv.toBlob(res, "image/jpeg", 0.82));
+    if (!b) throw new Error("photo illisible");
+    return b;
+  } finally { URL.revokeObjectURL(url); }
+}
 const IMG_LS = "rihal_img_v1", IMG_T = window.MEDINE_IMG || {};
 let IMGDB = null, PHOTOS = null; // (lus une fois : appelés pour chaque carte)
 const imgDb = () => IMGDB || (IMGDB = (() => { try { const o = JSON.parse(localStorage.getItem(IMG_LS)) || {}; o.t = o.t || {}; o.u = o.u || {}; return o; } catch (_) { return { t: {}, u: {} }; } })());
@@ -192,14 +224,15 @@ const photosOn = () => PHOTOS != null ? PHOTOS : (PHOTOS = fcGet().opt.photo !==
 const titleOf = v => v.w || IMG_T[v.a] || "";
 const userPick = v => imgDb().u[v.a] || null; // { u, f } photo choisie, { e: 1 } garder l'émoji, { x: 1 } pas d'image
 function photoOf(v) {
-  if (!photosOn()) return null;
   const db = imgDb(), p = db.u[v.a];
+  if (p && p.own) return OWN.has(v.a) ? { u: OWN.get(v.a), f: "", own: 1 } : null; // ta photo : toujours montrée
+  if (!photosOn()) return null;
   if (p) return p.u ? p : null;
   const t = titleOf(v), r = t && db.t[t];
   return r && r.u ? r : null;
 }
 const hasEmoji = v => !!v.i && (v.i.startsWith("svg:") ? !!MD.SVG[v.i.slice(4)] : emojiOk(v.i));
-const hasImg = v => { const p = userPick(v); if (p && p.x) return false; return !!photoOf(v) || hasEmoji(v); };
+const hasImg = v => { const p = userPick(v); if (p && p.x) return false; if (p && p.own) return true; return !!photoOf(v) || hasEmoji(v); };
 // l'article → sa photo principale (libre de droits), par lots, une seule fois
 const WP = (lang, q) => `https://${lang}.wikipedia.org/w/api.php?` + new URLSearchParams({ action: "query", format: "json", origin: "*", ...q });
 let tQueue = new Set(), tTimer = null; const tWait = new Map();
@@ -258,12 +291,16 @@ function wmImg(u, alt, fail, lazy) {
 function photoInto(box, p, v) {
   box.textContent = ""; box.classList.remove("n1", "n2", "n3", "n5"); box.classList.add("ph");
   box.appendChild(wmImg(p.u, v.f, () => emojiInto(box, hasEmoji(v) ? v : { ...v, i: "" })));
-  box.dataset.f = p.f || "";
+  box.dataset.f = p.f || ""; box.classList.toggle("own", !!p.own);
 }
 function imgEl(v, cls) {
   const box = el("div", "fc-img" + (cls ? " " + cls : ""));
   const p = photoOf(v);
   if (p) { photoInto(box, p, v); return box; }
+  const up = userPick(v);
+  if (up && up.own) { // ta photo, pas encore lue sur la tablette : la case attend, puis l'émoji si elle a disparu
+    box.textContent = ""; ownLoad().then(() => { const q = photoOf(v); if (q) photoInto(box, q, v); else emojiInto(box, hasEmoji(v) ? v : { ...v, i: "" }); }); return box;
+  }
   emojiInto(box, v);
   const t = !userPick(v) && photosOn() && titleOf(v);
   if (t) needTitle(t).then(r => { if (r && box.isConnected && !box.classList.contains("ph")) photoInto(box, r, v); });
@@ -293,8 +330,31 @@ function pickImage(v, done) {
   card.append(head, body); ov.appendChild(card); document.body.appendChild(ov);
   const close = () => ov.remove();
   x.onclick = close; ov.onclick = e => { if (e.target === ov) close(); };
-  const save = val => { const db = imgDb(); if (val) db.u[v.a] = val; else delete db.u[v.a]; imgSave(db); if (val && val.u) preload(val.u); close(); if (done) done(); };
+  const save = val => {
+    const db = imgDb(), prev = db.u[v.a];
+    if (prev && prev.own && !(val && val.own)) ownDel(v.a);
+    if (val) db.u[v.a] = val; else delete db.u[v.a]; imgSave(db); if (val && val.u) preload(val.u); close(); if (done) done();
+  };
   const wd = el("div", "ip-word"); wd.appendChild(ar("b", null, v.a)); wd.appendChild(el("span", null, v.f)); body.appendChild(wd);
+  // ta propre photo : prise avec l'appareil photo, ou choisie dans la galerie de la tablette
+  const mineRow = el("div", "ip-mine"), mineMsg = el("p", "group-f", ""); mineMsg.hidden = true;
+  const addOwn = async (fi, btns) => {
+    const f = fi.files && fi.files[0]; if (!f) return;
+    btns.forEach(b => b.disabled = true); mineMsg.hidden = false; mineMsg.textContent = "J'ajoute ta photo…";
+    try {
+      const b = await ownShrink(f); await ownPut(v.a, b);
+      try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (_) {}
+      save({ own: 1 });
+    } catch (_) { btns.forEach(b => b.disabled = false); mineMsg.textContent = "Impossible d'ajouter cette image : essaie une autre photo."; }
+    fi.value = "";
+  };
+  const btns = [["📷 Prendre une photo", true], ["🖼️ Galerie", false]].map(([lab, cam]) => {
+    const fi = el("input"); fi.type = "file"; fi.accept = "image/*"; fi.hidden = true; if (cam) fi.setAttribute("capture", "environment");
+    const b = el("button", "btn primary", lab); b.onclick = () => fi.click(); fi.onchange = () => addOwn(fi, btns);
+    mineRow.append(b, fi); return b;
+  });
+  body.append(mineRow, mineMsg);
+  body.appendChild(el("p", "ip-or", "ou cherche sur Wikipédia"));
   const form = el("form", "ip-q"); const q = el("input", "lv-q"); q.type = "search"; q.placeholder = "Chercher (en anglais, c'est souvent mieux)"; q.value = titleOf(v) || frTerm(v.f);
   const go = el("button", "btn primary", "Chercher"); form.append(q, go); body.appendChild(form);
   const msg = el("p", "group-f", ""); body.appendChild(msg);
@@ -304,7 +364,7 @@ function pickImage(v, done) {
   if (v.c) { const b = el("button", "btn", "Pas d'image (phrase à trou)"); b.onclick = () => save({ x: 1 }); opts.appendChild(b); }
   if (userPick(v)) { const b = el("button", "btn ghost", "Revenir au choix de Rihal"); b.onclick = () => save(null); opts.appendChild(b); }
   body.appendChild(opts);
-  body.appendChild(el("p", "group-f", "Images libres de droits de Wikipédia et Wikimedia Commons. Ton choix est gardé sur cet appareil."));
+  body.appendChild(el("p", "group-f", "Images libres de droits de Wikipédia et Wikimedia Commons. Ton choix et tes photos restent sur cet appareil (si tu effaces les données du navigateur, il faudra les remettre)."));
   const cur = photoOf(v);
   let run = 0;
   const search = async (en, fr) => {
@@ -348,6 +408,7 @@ const filled = v => v.c ? v.c.replace("…", v.a) : "";
 
 /* ---------- l'onglet ---------- */
 function renderArabe() {
+  ownLoad();
   const v = $("arabe"); v.textContent = "";
   const m = location.hash.match(/^#arabe\/(\d)\/(\d+)$/);
   if (m && NT[+m[1]] && +m[2] >= 1 && +m[2] <= NT[+m[1]]) { lessonPage(v, +m[1], +m[2]); return; }
